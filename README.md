@@ -1,0 +1,206 @@
+# OpenCode Usage HUD
+
+**Lightweight, intuitive, efficient.**
+
+**English** | [简体中文](README.zh-CN.md)
+
+A floating usage monitor for OpenCode Desktop V2, packaged as a Rune GUI plugin named `usage-hud`. It shows how many tokens the current session has spent, along with today's, this month's and all-time usage, without leaving the desktop.
+
+The compact window is always on top and small enough to park in a corner. Expanded, it becomes a dashboard with four tabs; the month tab adds a daily usage heatmap and, when the local server reports OpenCode Go or Console limits, a view of subscription quota usage. A side panel and a title bar item bring the same numbers into the main window.
+
+Everything is read from the local OpenCode server through the plugin host. The plugin does not modify sessions, prompts, or configuration, and it sends nothing to external services.
+
+**About the screenshots.** Every image below was rendered from the plugin's own UI tree with fictional demo data; none is a capture of a real session or a live app window. The project, session titles, workspace, models in use and all numbers were invented for the demo. This page shows the English interface in the light theme, and the images switch to the dark theme when GitHub is in dark mode. The Chinese README shows the Chinese interface: [README.zh-CN.md](README.zh-CN.md). Inside the app, the interface follows the app's own language setting.
+
+## What it shows
+
+| Surface | Size | Content |
+| --- | --- | --- |
+| Compact HUD | 464 × 340 | Current session title and model, total tokens with cache hit rate, the token split bar, input / output / reasoning / cache read, tool calls, steps, failures, cost, and a one-line summary of this month. |
+| Expanded dashboard | 840 × 800 | Four tabs: Session, Today, Month, All time. |
+| Side panel `Usage` | 460 wide | A vertical version for the session sidebar: current session card, three-column token cards, tool calls and month summary. The Chinese UI labels it `用量统计`. |
+| Title bar item | — | The current session's token total, for example `1.28M tok` (`128.39万 tok` in the Chinese UI). Clicking it toggles the side panel. |
+
+| Tab | Content |
+| --- | --- |
+| Session `当前会话` | Follows the session open on the left. Hero card with title, model, agent, total tokens, cache hit rate and cost; five token cards (input, output, reasoning, cache read, cache write); per-tool call list with call counts and success rate. |
+| Today `本日` | Today from 00:00 to now, UTC+08:00: hero card, eight metric cards, tool usage, model usage and active sessions. |
+| Month `本月` | Natural month in UTC+08:00. A switch at the top toggles between Token usage `Token 消耗` and Subscription quota `月订阅额度消耗`. Below it sit the hero card, metric cards, the 16-week daily heatmap, the daily activity bar chart and rankings for tools, models and sessions. |
+| All time `全部时间` | Everything from the first session to now: the same style of cards, a 30-day activity chart and cumulative rankings. |
+
+The expanded state, active tab and month metric are kept in the host's plugin stores (`hud.expanded`, `hud.tab`, `hud.metric`), so they survive a restart. The compact HUD opens once after the plugin is first enabled; after that the shortcut or command palette toggles it.
+
+## Language
+
+The interface follows the language chosen in OpenCode Desktop. Simplified Chinese (`zh`) switches the HUD, side panel, commands and formatting to Chinese; English and all other languages use English. Number and date formatting follow the same choice: `128.39万` and `12月24日 周四` on the Chinese side, `1.28M` and `Thursday, December 24, 2026` in English.
+
+Messages live in `locales/en.json` and `locales/zh.json`, with an embedded copy in `catalogs.js` so the plugin still renders on hosts that do not expose the `I18n` service. Changing the app language redraws the HUD and the side panel; the command titles and other strings the host registers at load time use the language active when the plugin loads.
+
+## Screenshots
+
+Light-theme images are the default below; in GitHub dark mode the matching dark-theme images appear automatically. All screenshots use the fictional fixture described above.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/compact.png">
+  <img src="assets/en/light/compact.png" width="520" alt="Compact floating HUD showing a fictional session called Add CSV export to reports">
+</picture>
+
+*Compact HUD (464 × 340).*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/session.png">
+  <img src="assets/en/light/session.png" width="840" alt="Expanded current session tab">
+</picture>
+
+*Session tab (840 × 800).*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/today.png">
+  <img src="assets/en/light/today.png" width="840" alt="Today tab">
+</picture>
+
+*Today tab.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/month.png">
+  <img src="assets/en/light/month.png" width="840" alt="Month tab in token view">
+</picture>
+
+*Month tab, token view, scrolled to the top.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/heatmap.png">
+  <img src="assets/en/light/heatmap.png" width="840" alt="Daily usage heatmap on the month tab">
+</picture>
+
+*Month tab, scrolled to the 16-week heatmap and the daily activity chart.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/quota.png">
+  <img src="assets/en/light/quota.png" width="840" alt="Month tab switched to subscription quota">
+</picture>
+
+*Month tab switched to subscription quota.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/en/dark/day.png">
+  <img src="assets/en/light/day.png" width="840" alt="Day detail opened from the heatmap">
+</picture>
+
+*A single day opened by clicking a heatmap cell.*
+
+## Install
+
+OpenCode Desktop V2 is required, with GUI plugin support enabled; the GUI plugin API is still experimental. The plugin declares contract `1.20`, so it loads on a 1.20 host and later 1.x hosts. It was built and tested on the Windows stable build. `plugin.toml` lists Windows, macOS and Linux, but the other two platforms have not been tried yet.
+
+### Copy to your Agent for one-click install
+
+Copy this to your Agent:
+
+```text
+Install this plugin for me: https://github.com/ZetaOvO/opencode-usage-hud
+```
+
+Or install it by hand:
+
+Copy the `usage-hud` folder from this repository into the `plugins` directory of your OpenCode data folder. On Windows stable that is `%APPDATA%\rune-opencode.stable\plugins\usage-hud`; on the regular Windows channel use `%APPDATA%\rune-opencode\plugins\usage-hud`. On macOS look for the `rune-opencode` or `rune-opencode.stable` folder under `~/Library/Application Support` and use its `plugins` subfolder in the same way.
+
+```powershell
+git clone https://github.com/ZetaOvO/opencode-usage-hud.git
+cd opencode-usage-hud
+Copy-Item -Recurse .\usage-hud "$env:APPDATA\rune-opencode.stable\plugins\usage-hud"
+```
+
+Restart OpenCode Desktop. On first load a dialog asks to enable **Usage HUD** and lists the `windows` capability it uses for auxiliary windows. Allow it and the HUD opens. The approval is tied to the hash of the plugin files, so after editing any file the question comes up again. Recent builds also provide a Reload button under Settings → Extensions → Plugins.
+
+To try the plugin without installing it, quit the running app and launch it with `--plugin-dir`. That launch runs the folder without a trust prompt, and saving a file reloads the plugin in place.
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\ai.opencode.desktop\opencode-desktop.exe" --plugin-dir "C:\path\to\opencode-usage-hud\usage-hud" --plugin-hot
+```
+
+## Use
+
+| Action | How |
+| --- | --- |
+| Show or hide the HUD | `Ctrl+Shift+U`, or `Cmd+Shift+U` on macOS, or the command `Usage HUD: open / close` (`用量悬浮窗：打开 / 关闭` in the Chinese UI) |
+| Expand or collapse | `Expand` / `Collapse` at the top right, or the command `Usage HUD: expand / collapse` (`展开` / `收起`, command `用量悬浮窗：展开 / 收起`) |
+| Open or hide the side panel | `Ctrl+Shift+Y` (`Cmd+Shift+Y` on macOS), the slash command `/usage-hud`, or a click on the token item in the title bar |
+| Refresh now | The circular arrow `Refresh usage` at the top right of the HUD |
+
+The four tab buttons sit right below the HUD title bar, with the last refresh time on the right. The Session tab follows the session routed on the left side of the main window; the other three tabs use server-side aggregates.
+
+On the Month tab, `Subscription quota` (`月订阅额度消耗`) shows the OpenCode Go limits and Console budgets reported for the signed-in workspace. The workspace name appears at the top right of the card. Monthly, weekly and 5-hour rolling windows each show the percentage used, the reset time and whether the window is limited; each Console budget shows spent against limit. If the local server has no quota data, the view explains that instead of falling back to token numbers. After an error the last good values stay on screen with a note. Switching back to `Token usage` (`Token 消耗`) is one click either way.
+
+The heatmap covers the last 16 weeks, 112 local days ending today, one cell per day. Cells use four shades of blue relative to the busiest day in that window; days without usage are grey, future days in the current week stay blank, and today is outlined. Hovering a cell reads out the date and token total, and clicking one opens that day's detail: hero card, metric cards, the five token cards, tool calls and model usage. `Back to month` (`返回本月`) goes back. While the quota view is active the cells are still coloured by token use, and the tooltip adds an estimated share of the month's quota (`about N% of the monthly quota` in English, `约占月额度` in Chinese). That estimate is the day's tokens divided by the month's tokens, multiplied by the current monthly quota percentage. It is not a per-day bill from the server.
+
+## Data and calculations
+
+All requests go through the host's `Server` service against the local server, which attaches authentication. The plugin never talks to a port directly.
+
+| Data | Endpoint | Notes |
+| --- | --- | --- |
+| Current session | `GET /api/session/{id}` | `tokens{input,output,reasoning,cache{read,write}}`, `cost`, `title`, `model`, `time`, `agent` |
+| Tool calls | `GET /api/session/{id}/message?limit=200&order=asc` plus `cursor` pages | Counts `type == "tool"` parts in assistant messages. `completed` counts as succeeded, `error` as failed, anything else as unfinished. Steps are assistant messages, prompts are user messages. |
+| Month and all time | `GET /api/experimental/session/stats?from=…&to=…&timezone=Asia/Shanghai&tools=detail` | Sessions, prompts, steps, tokens, cost, tool totals and per-tool usage with P50 duration, active days, streak, daily activity and model ranking. All time starts at `from=0`. |
+| Today | The same stats endpoint, from today's 00:00 to now | Same fields as Month. |
+| Session ranking | `GET /api/session?limit=50&order=desc` | Sub-sessions are skipped, then root sessions are sorted by tokens within the selected range; the top 8 are shown. |
+| Daily heatmap | The same stats endpoint, one request per day for 112 days | Six concurrent requests. Past days are cached for the life of the plugin; today is refreshed every 20 seconds. Failed days are retried after 30 seconds. |
+| Day detail | The same stats endpoint for the selected day | Loaded on click and cached like a past heatmap day. |
+| Subscription quota | `GET /api/experimental/usage/limits` | OpenCode Go monthly, weekly and 5-hour rolling limits with `percent`, `limited` and `resetsAt`; Console `budgets` with `limit`, `spent`, `resetsAt`, `shared`; workspace id and name. |
+
+A few definitions worth writing down. Total tokens are `input + output + reasoning + cache.read + cache.write`. Cache hit rate is `cache.read / (input + cache.read)`; cache writes are not part of the denominator. Cost is the `cost` value the server returns, so free models show `$0.00`. Day boundaries and date labels use a fixed UTC+08:00 offset, and stats requests pass `timezone=Asia/Shanghai`, regardless of the machine's own time zone.
+
+Refreshes are driven by `message.*` and `session.*` events with a 0.65 second debounce. Session data is fetched at most every 2.5 seconds and aggregates at most every 20 seconds; the refresh button forces both. When the server reconnects, the heatmap cache is dropped and session, aggregate and quota data are loaded again.
+
+## Known limitations
+
+| Area | Detail |
+| --- | --- |
+| Tool call counts | Per session, messages are read from up to 6 pages of 200, so 1,200 messages. Longer sessions can undercount tool calls. Token totals and cost still come from the session summary and stay accurate. |
+| Experimental endpoints | Month, all-time and heatmap data come from `/api/experimental/session/stats` and `/api/experimental/usage/limits`, which may change between OpenCode releases. Missing fields are normalised to zero or empty values, and a failed load shows an error with retry; the layout may still need an update if the API changes shape. |
+| Quota view | Requires a signed-in local server that reports OpenCode Go or Console budget data. Otherwise the view shows an explanation or an error and keeps the previous values. It never switches back to the token view on its own. |
+| Scope | Only the routed local session and the local server's aggregates are counted. Remote server sessions are not included. |
+| Heatmap requests | The first visit to the Month tab sends 112 daily stat requests, six at a time. Most local servers answer quickly, but on a slow machine the heatmap takes a moment to fill in. Nothing is prefetched while the HUD is closed; only today is refreshed while the Month tab is open. |
+| Window chrome | Auxiliary plugin windows have no borderless drag API, so the HUD keeps the system title bar and cannot be made click-through. Docking to the top-right of the main window, with DPI-aware clamping to the display work area, uses `Windows.ParentBounds()` and `Windows.Displays()` from host 1.22 and later; on a 1.20 host the system chooses the initial position. |
+| Language | The interface follows the app language and ships English and Simplified Chinese catalogs. Other languages, including Traditional Chinese (`zht`), fall back to English for now. |
+| Platforms | Developed and tested on Windows. The manifest allows macOS and Linux, but neither has been verified. |
+
+## Repository layout
+
+```
+opencode-usage-hud/
+├─ README.md           English README (this file)
+├─ README.zh-CN.md     Chinese README
+├─ LICENSE
+├─ assets/             Screenshots with fictional demo data
+│  ├─ en/light/        English UI, light theme
+│  ├─ en/dark/         English UI, dark theme
+│  ├─ zh/light/        Chinese UI, light theme
+│  └─ zh/dark/         Chinese UI, dark theme
+└─ usage-hud/          The plugin folder; copy this into <data>/plugins/
+   ├─ plugin.toml      Manifest: id "usage-hud", contract 1.20, capability "windows"
+   ├─ init.js          Window half: windows, panel, commands, title bar item, caching and refresh scheduling
+   ├─ hud.js           Compact HUD and expanded dashboard
+   ├─ widgets.js       Shared widgets: metric cards, split bar, activity chart, ranking lists, heatmap
+   ├─ panel.js         Session side panel
+   ├─ data.js          Requests and normalisation for sessions, messages, stats, limits and rankings
+   ├─ format.js        Language-aware number, token, percent, cost, time and duration formatting
+   ├─ i18n.js          Host I18n binding and fallback translator
+   ├─ catalogs.js      Generated embedded copy of the locale catalogs
+   └─ locales/
+      ├─ en.json       English messages
+      └─ zh.json       Simplified Chinese messages
+```
+
+Only `plugin.toml`, the allowed script and data files, and the host's `locales/<id>.json` catalogs belong in `usage-hud/`, so the READMEs, license and images stay at the repository root. That is why the plugin lives in its own subfolder.
+
+## Development
+
+The plugin is plain CommonJS written for ES2021, with no build step; `node --check` passes on every file. The UI uses only the `ui.*` primitives and `view.Memo` / `view.Handler` available in contract 1.20, with semantic theme tokens for colour, so it follows the app's light and dark themes and does not depend on 1.22 widgets. `catalogs.js` is generated from `locales/en.json` and `locales/zh.json` and kept in sync with them.
+
+Development was checked with a Node script that mocks the host (`@opencode/plugin`, `@opencode/ui`, and the `Server`, `Sessions`, `Store`, `Windows`, `Layout` and `I18n` services). It covers startup, auto-open, compact and expanded rendering, all four tabs, the quota switch, opening a day from the heatmap, returning to the month, the side panel, the title bar item and offline error states, and validates every `ui.*` call against the 1.20 type declarations. The same flows are run with the Chinese catalog, the English catalog, a mock host without the `I18n` service (where the embedded Chinese catalog is used), and a third language that falls back to English. The mock host is a development tool and is not shipped here. The numbers in the screenshots came from a second pass against the same mock with the fictional fixture described at the top of this file.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

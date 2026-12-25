@@ -1,0 +1,823 @@
+// Reusable OpenCode-style widgets shared by the floating HUD and the side panel.
+// Only long-lived (contract <= 1.20) primitives are used so the plugin works on older hosts:
+// ui.row / ui.col / ui.box / ui.frame, ui.text, ui.icon, ui.iconButton, ui.button, ui.badge,
+// ui.divider and ui.spacer. Charts and progress bars are drawn from plain boxes.
+"use strict";
+
+const ui = require("@opencode/ui");
+const F = require("./format.js");
+const D = require("./data.js");
+const I = require("./i18n.js");
+
+const TOKEN_SEGMENTS = [
+    { key: "input", color: "avatar-blue" },
+    { key: "cacheRead", color: "avatar-cyan" },
+    { key: "output", color: "avatar-green" },
+    { key: "reasoning", color: "avatar-purple" },
+    { key: "cacheWrite", color: "avatar-orange" },
+];
+
+const BAR_COLORS = ["accent", "avatar-blue", "avatar-cyan", "avatar-purple", "avatar-green", "avatar-orange", "avatar-yellow", "avatar-red", "avatar-pink"];
+
+function kids(list) {
+    return list.filter((item) => item !== null && item !== undefined && item !== false);
+}
+
+function handler(view, fn) {
+    return view.Handler(fn);
+}
+
+function dot(color, size) {
+    const s = size || 6;
+    return ui.box({ w: s, h: s, radius: s / 2, fill: color });
+}
+
+function sectionCard(props, children) {
+    return ui.col(
+        Object.assign({ w: "full", fill: "surface-1", border: "border-weak", radius: 12, pad: 14, gap: 10 }, props || {}),
+        children
+    );
+}
+
+function cardHeader(view, icon, title, right, opts) {
+    const o = opts || {};
+    return ui.row({ w: "full", gap: 8, align: "center" }, kids([
+        icon ? ui.icon(icon, { size: 14, color: "text-weaker" }) : null,
+        ui.text(title, { size: 12.5, weight: "semibold", color: "text-strong", noWrap: true }),
+        ui.spacer(),
+        right ? ui.text(right, { size: 10.5, color: "text-weaker", tabular: true, noWrap: true, truncate: true, shrink: true }) : null,
+        o.badge ? ui.badge({ text: o.badge }) : null,
+    ]));
+}
+
+// ---- Token composition -------------------------------------------------------------------
+
+function compositionBar(view, tokens, height) {
+    const h = height || 8;
+    const radius = Math.min(5, Math.round(h / 2));
+    const t = D.normalizeTokens(tokens);
+    const total = D.totalTokens(t);
+    if (total <= 0) {
+        return ui.row({ key: "composition-bar", w: "full", h: h, radius: radius, fill: "surface-3" });
+    }
+    const segments = TOKEN_SEGMENTS.filter((seg) => t[seg.key] > 0).map((seg) =>
+        ui.box({
+            key: "seg-" + seg.key,
+            w: ((t[seg.key] / total) * 100).toFixed(3) + "%",
+            h: "full",
+            fill: seg.color,
+            help: I.t("composition.segmentHelp", {
+                label: I.t("token." + seg.key),
+                total: F.fmtInt(t[seg.key]),
+                share: F.fmtShare(t[seg.key], total),
+            }),
+        })
+    );
+    return ui.row({ key: "composition-bar", w: "full", h: h, radius: radius, clip: radius, fill: "surface-3", gap: 0 }, segments);
+}
+
+function compositionLegend(view, tokens, opts) {
+    const o = opts || {};
+    const t = D.normalizeTokens(tokens);
+    const total = D.totalTokens(t);
+    if (total <= 0) return ui.text(I.t("composition.empty"), { size: 10.5, color: "text-weaker" });
+    const items = TOKEN_SEGMENTS.filter((seg) => t[seg.key] > 0).map((seg) =>
+        ui.row({ key: "legend-" + seg.key, gap: 5, align: "center", shrink: true }, [
+            dot(seg.color, 6),
+            ui.text(I.t("token." + seg.key), { size: 10.5, color: "text-weak", noWrap: true }),
+            ui.text(F.fmtShare(t[seg.key], total), { size: 10.5, color: "text-weaker", tabular: true, noWrap: true }),
+        ])
+    );
+    return ui.row({ w: "full", gap: o.gap || 12, align: "center", wrap: true }, items);
+}
+
+function cachePill(view, rate, opts) {
+    const o = opts || {};
+    const tone = F.cacheTone(rate);
+    const color = tone === "success" ? "status-success" : tone === "warning" ? "status-warning" : tone === "danger" ? "status-danger" : "text-weaker";
+    const bg = tone === "weak" ? "surface-2" : "status-" + tone + "-bg";
+    const icon = tone === "success" ? "circle-check" : tone === "weak" ? "info" : "circle-exclamation";
+    const none = rate === null || rate === undefined;
+    const label = none ? I.t("cache.none") : I.t("cache.label", { rate: F.fmtPercent(rate) });
+    return ui.row(
+        {
+            key: o.key || "cache-pill",
+            fill: bg,
+            radius: 999,
+            px: 9,
+            py: 4,
+            gap: 5,
+            align: "center",
+            shrink: false,
+            help: none ? I.t("cache.noneHelp") : I.t("cache.help"),
+        },
+        [
+            ui.icon(icon, { size: 12, color: color }),
+            ui.text(label, { size: 11, weight: "medium", color: color, tabular: true, noWrap: true }),
+        ]
+    );
+}
+
+// ---- Metric cards ------------------------------------------------------------------------
+
+function miniMetric(key, label, value, color, help) {
+    return ui.col(
+        { key: "mini-" + key, gap: 3, px: 9, py: 7, fill: "surface-1", border: "border-weak", radius: 9, minW: 0, shrink: true },
+        [
+            ui.row({ gap: 5, align: "center" }, [
+                dot(color, 6),
+                ui.text(label, { size: 10, color: "text-weak", noWrap: true, truncate: true }),
+            ]),
+            ui.text(F.fmtTokens(value), { size: 15, weight: "semibold", color: "text-strong", tabular: true, noWrap: true, help: help }),
+        ]
+    );
+}
+
+function metricCard(key, label, value, opts) {
+    const o = opts || {};
+    return ui.col(
+        { key: "metric-" + key, fill: "surface-1", border: "border-weak", radius: 10, pad: 11, gap: 3, minW: 0, shrink: true },
+        kids([
+            ui.row({ gap: 5, align: "center" }, kids([
+                o.color ? dot(o.color, 6) : null,
+                ui.text(label, { size: 10.5, color: "text-weak", noWrap: true, truncate: true }),
+            ])),
+            ui.text(value, {
+                size: o.size || 18,
+                weight: "semibold",
+                color: o.valueColor || "text-strong",
+                tabular: true,
+                noWrap: true,
+                truncate: true,
+                help: o.help || undefined,
+            }),
+            o.sub
+                ? ui.text(o.sub, { size: 10, color: o.subColor || "text-weaker", tabular: o.tabularSub !== false, noWrap: true, truncate: true })
+                : null,
+        ])
+    );
+}
+
+/** Four compact cards used inside the small HUD window. */
+function compactMetrics(view, tokens) {
+    const t = D.normalizeTokens(tokens);
+    const help = (key, value) => I.t("tokenCard." + key + ".help", { total: F.fmtInt(value) });
+    return ui.row({ w: "full", cols: 4, gap: 8, align: "stretch" }, [
+        miniMetric("in", I.t("tokenCard.input"), t.input, "avatar-blue", help("input", t.input)),
+        miniMetric("out", I.t("tokenCard.output"), t.output, "avatar-green", help("output", t.output)),
+        miniMetric("reason", I.t("tokenCard.reasoning"), t.reasoning, "avatar-purple", help("reasoning", t.reasoning)),
+        miniMetric("cache", I.t("tokenCard.cacheRead"), t.cacheRead, "avatar-cyan", help("cacheRead", t.cacheRead)),
+    ]);
+}
+
+/** Token cards: five across in the expanded HUD, three across in the narrower side panel. */
+function tokenCards(view, tokens, cols) {
+    const t = D.normalizeTokens(tokens);
+    const total = D.totalTokens(t);
+    const hit = D.cacheHitRate(t);
+    const help = (key, value) => I.t("tokenCard." + key + ".help", { total: F.fmtInt(value) });
+    return ui.row({ w: "full", cols: cols || 5, gap: 10, align: "stretch" }, [
+        metricCard("in", I.t("tokenCard.input"), F.fmtTokens(t.input), {
+            color: "avatar-blue",
+            sub: F.fmtShare(t.input, total),
+            help: help("input", t.input),
+        }),
+        metricCard("cacheRead", I.t("tokenCard.cacheRead"), F.fmtTokens(t.cacheRead), {
+            color: "avatar-cyan",
+            sub: I.t("tokenCards.hit", { rate: F.fmtPercent(hit) }),
+            subColor: F.cacheTone(hit) === "success" ? "status-success" : F.cacheTone(hit) === "danger" ? "status-danger" : "text-weaker",
+            help: help("cacheRead", t.cacheRead),
+        }),
+        metricCard("out", I.t("tokenCard.output"), F.fmtTokens(t.output), {
+            color: "avatar-green",
+            sub: F.fmtShare(t.output, total),
+            help: help("output", t.output),
+        }),
+        metricCard("reason", I.t("tokenCard.reasoning"), F.fmtTokens(t.reasoning), {
+            color: "avatar-purple",
+            sub: F.fmtShare(t.reasoning, total),
+            help: help("reasoning", t.reasoning),
+        }),
+        metricCard("cacheWrite", I.t("tokenCard.cacheWrite"), F.fmtTokens(t.cacheWrite), {
+            color: "avatar-orange",
+            sub: F.fmtShare(t.cacheWrite, total),
+            help: help("cacheWrite", t.cacheWrite),
+        }),
+    ]);
+}
+
+// ---- Tool usage --------------------------------------------------------------------------
+
+function toolUsageCard(view, data, opts) {
+    const o = opts || {};
+    const title = o.title || I.t("tools.title");
+    const dense = !!o.dense;
+    if (!data || !data.stats) {
+        return sectionCard({}, [
+            cardHeader(view, "console", title, null),
+            ui.text(I.t("tools.unavailable"), { size: 11.5, color: "text-weaker" }),
+        ]);
+    }
+    const stats = data.stats;
+    const entries = (Array.isArray(data.entries) ? data.entries : []).slice(0, o.limit || 10);
+    const calls = D.num(stats.calls);
+    const succeeded = D.num(stats.succeeded);
+    const failed = D.num(stats.failed);
+    const unfinished = D.num(stats.unfinished);
+    const totalsText =
+        I.t("count.succeeded", { n: F.fmtInt(succeeded) }) +
+        " · " +
+        I.t("count.failed", { n: F.fmtInt(failed) }) +
+        (unfinished > 0 ? " · " + I.t("count.unfinished", { n: F.fmtInt(unfinished) }) : "");
+    const maxCalls = entries.reduce((m, e) => Math.max(m, D.num(e.calls)), 1);
+    const nameW = dense ? 88 : 132;
+    const rateW = dense ? 50 : 66;
+    const barColor = (i) => (i === 0 ? "accent" : BAR_COLORS[(i + 1) % BAR_COLORS.length]);
+
+    const rows = entries.map((entry, i) => {
+        const pct = Math.max(2, Math.round((D.num(entry.calls) / maxCalls) * 100));
+        const fail = D.num(entry.failed);
+        const open = D.num(entry.unfinished);
+        const rateText = fail > 0
+            ? I.t("count.failed", { n: F.fmtInt(fail) })
+            : open > 0
+              ? I.t("count.unfinished", { n: F.fmtInt(open) })
+              : entry.rate !== null && entry.rate !== undefined
+                ? F.fmtPercent(entry.rate, 0)
+                : "—";
+        const rateColor = fail > 0 ? "status-danger" : open > 0 ? "status-warning" : "text-weaker";
+        return ui.row({ key: "tool-" + entry.name, w: "full", gap: 10, align: "center" }, [
+            ui.row({ w: nameW, gap: 6, align: "center", shrink: true }, [
+                dot(barColor(i), 6),
+                ui.text(entry.name, { size: 11.5, mono: true, color: "text-base", grow: 1, shrink: true, truncate: true, noWrap: true, help: entry.name }),
+            ]),
+            ui.row({ grow: 1, h: 6, radius: 3, clip: 3, fill: "surface-3", gap: 0 }, [
+                ui.box({ w: pct + "%", h: "full", fill: barColor(i), radius: 3 }),
+            ]),
+            ui.text(F.fmtInt(entry.calls), {
+                size: 11.5,
+                weight: "medium",
+                color: "text-base",
+                tabular: true,
+                textAlign: "end",
+                w: 48,
+                noWrap: true,
+                help: entry.failed
+                    ? I.t("count.succeeded", { n: F.fmtInt(entry.succeeded) }) + " · " + I.t("count.failed", { n: F.fmtInt(entry.failed) })
+                    : undefined,
+            }),
+            ui.text(rateText, { size: 10.5, color: rateColor, tabular: true, textAlign: "end", w: rateW, noWrap: true }),
+        ]);
+    });
+
+    return sectionCard({}, kids([
+        cardHeader(view, "console", title, I.t("tools.count", { count: calls })),
+        dense
+            ? ui.text(totalsText, { size: 10.5, color: "text-weaker", tabular: true, noWrap: true, truncate: true })
+            : ui.text(totalsText + (o.note ? "  ·  " + o.note : ""), { size: 10.5, color: "text-weaker", tabular: true, noWrap: true, truncate: true }),
+        rows.length > 0
+            ? ui.col({ w: "full", gap: 7 }, rows)
+            : ui.text(o.emptyText || I.t("tools.empty"), { size: 11.5, color: "text-weaker" }),
+    ]));
+}
+
+// ---- Activity bar chart ------------------------------------------------------------------
+
+function activityCard(view, opts) {
+    const o = opts || {};
+    const series = Array.isArray(o.series) ? o.series : [];
+    const chartH = o.height || 84;
+    const n = series.length;
+    if (n === 0) {
+        return sectionCard({}, [cardHeader(view, "clock", o.title || I.t("activity.title"), null), ui.text(I.t("activity.empty"), { size: 11.5, color: "text-weaker" })]);
+    }
+    const maxSteps = series.reduce((m, d) => Math.max(m, d.steps), 1);
+    const labelStep = Math.max(1, Math.ceil((n - 1) / 4));
+    const labelIndexes = new Set();
+    for (let i = 0; i < n; i += labelStep) labelIndexes.add(i);
+    labelIndexes.add(n - 1);
+
+    const columns = series.map((d, i) => {
+        const barH = d.steps > 0 ? Math.max(5, Math.round((d.steps / maxSteps) * chartH)) : 3;
+        const label = labelIndexes.has(i) ? F.fmtActivityDay(d, o.labelMode) : "";
+        return ui.col({ key: "act-" + d.key, w: "full", h: "full", justify: "end", align: "stretch", gap: 4 }, kids([
+            ui.box({
+                w: "full",
+                h: barH,
+                radius: 3,
+                fill: d.steps > 0 ? "accent" : "surface-3",
+                help: d.key + " · " + I.t("count.steps", { count: d.steps }),
+            }),
+            label
+                ? ui.text(label, { size: 9.5, lineHeight: 12, color: "text-weaker", textAlign: "center", noWrap: true })
+                : ui.box({ h: 12 }),
+        ]));
+    });
+
+    const peak = series.reduce((best, d) => (d.steps > best.steps ? d : best), series[0]);
+    const note = o.note || I.t("activity.peak", { count: peak.steps });
+
+    return sectionCard({}, [
+        cardHeader(view, "clock", o.title || I.t("activity.title"), note),
+        o.subtitle ? ui.text(o.subtitle, { size: 10.5, color: "text-weaker", noWrap: true, truncate: true }) : null,
+        ui.row({ w: "full", h: chartH + 16, cols: n, gap: n > 20 ? 3 : 4, align: "stretch" }, columns),
+    ].filter(Boolean));
+}
+
+// ---- Models ------------------------------------------------------------------------------
+
+function modelsCard(view, models, opts) {
+    const o = opts || {};
+    const list = (Array.isArray(models) ? models : []).slice(0, o.limit || 6);
+    const dense = !!o.dense;
+    const maxTotal = list.reduce((m, x) => Math.max(m, x.total), 1);
+    const barW = dense ? 72 : 120;
+    const rows = list.map((entry, i) => {
+        const m = entry.model;
+        const share = Math.max(2, Math.round((entry.total / maxTotal) * 100));
+        const hit = D.cacheHitRate(entry.tokens);
+        return ui.row({ key: "model-" + (m.id || "m") + "-" + (m.variant || "") + "-" + i, w: "full", gap: dense ? 8 : 12, align: "center" }, [
+            ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
+                ui.row({ gap: 6, align: "center" }, kids([
+                    ui.icon("models", { size: 13, color: "text-weaker" }),
+                    ui.text(m.id || I.t("format.modelUnknown"), { size: 11.5, mono: true, color: "text-strong", grow: 1, shrink: true, truncate: true, noWrap: true, help: (m.providerID ? m.providerID + " / " : "") + (m.id || "") }),
+                    m.variant ? ui.badge({ text: m.variant }) : null,
+                ])),
+                ui.text(
+                    (m.providerID || "unknown") + " · " + I.t("count.steps", { count: entry.steps }) + " · " + I.t("models.hit", { rate: F.fmtPercent(hit) }),
+                    { size: 10.5, color: "text-weaker", tabular: true, noWrap: true, truncate: true }
+                ),
+            ]),
+            ui.row({ w: barW, h: 6, radius: 3, clip: 3, fill: "surface-3", gap: 0, shrink: false }, [
+                ui.box({ w: share + "%", h: "full", fill: i === 0 ? "accent" : "avatar-blue", radius: 3 }),
+            ]),
+            ui.col({ w: dense ? 78 : 96, align: "end", gap: 2, shrink: false }, [
+                ui.text(F.fmtTokens(entry.total), { size: 12, weight: "semibold", color: "text-strong", tabular: true, noWrap: true, help: F.fmtInt(entry.total) + " tokens" }),
+                ui.text(F.fmtCost(entry.cost), { size: 10.5, color: "text-weaker", tabular: true, noWrap: true }),
+            ]),
+        ]);
+    });
+
+    return sectionCard({}, [
+        cardHeader(view, "models", o.title || I.t("models.title"), list.length ? (o.note || I.t("models.note")) : null),
+        rows.length > 0 ? ui.col({ w: "full", gap: 9 }, rows) : ui.text(I.t("models.empty"), { size: 11.5, color: "text-weaker" }),
+    ]);
+}
+
+// ---- Conversation ranking ----------------------------------------------------------------
+
+function sessionsCard(view, rows, opts) {
+    const o = opts || {};
+    const list = (Array.isArray(rows) ? rows : []).slice(0, o.limit || 8);
+    const dense = !!o.dense;
+    const now = o.now || Date.now();
+    const items = list.map((s, i) =>
+        ui.row({ key: "sess-" + s.id, w: "full", gap: 10, align: "center" }, kids([
+            ui.text(String(i + 1), { size: 10.5, color: "text-weaker", tabular: true, textAlign: "end", w: 16, noWrap: true }),
+            ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
+                ui.text(s.title, { size: 12, color: "text-strong", weight: "medium", truncate: true, noWrap: true, help: s.title }),
+                ui.text(
+                    F.modelLabel(s.model) + " · " + F.fmtWhen(s.updated || s.created, now),
+                    { size: 10, color: "text-weaker", noWrap: true, truncate: true }
+                ),
+            ]),
+            ui.col({ w: dense ? 78 : 86, align: "end", gap: 2, shrink: false }, [
+                ui.text(F.fmtTokens(s.total), { size: 12, weight: "semibold", color: "text-strong", tabular: true, noWrap: true, help: F.fmtInt(s.total) + " tokens" }),
+                ui.text(I.t("sessions.hit", { rate: F.fmtPercent(s.hit) }), { size: 10, color: "text-weaker", tabular: true, noWrap: true }),
+            ]),
+            dense
+                ? null
+                : ui.text(F.fmtCost(s.cost), { size: 11, color: s.cost > 0 ? "text-weak" : "text-weaker", tabular: true, textAlign: "end", w: 56, noWrap: true }),
+        ]))
+    );
+
+    return sectionCard({}, [
+        cardHeader(view, "bubble-5", o.title || I.t("sessions.title"), o.note !== undefined ? o.note : list.length ? I.t("sessions.rankNote") : null),
+        items.length > 0 ? ui.col({ w: "full", gap: 9 }, items) : ui.text(o.emptyText || I.t("sessions.empty"), { size: 11.5, color: "text-weaker" }),
+    ]);
+}
+
+// ---- Range summary (month / all time) ----------------------------------------------------
+
+function rangeHeroCard(view, stats, kind, opts) {
+    const o = opts || {};
+    const t = stats.tokens;
+    const total = D.totalTokens(t);
+    const hit = D.cacheHitRate(t);
+    const now = o.now || Date.now();
+    const label = kind === "day" ? (o.today ? I.t("hero.today") : I.t("hero.day")) : kind === "month" ? I.t("hero.month") : I.t("hero.all");
+    let rangeText;
+    if (kind === "day") {
+        const fromTs = typeof o.from === "number" && o.from > 0 ? o.from : stats.range.from > 0 ? stats.range.from : now;
+        rangeText = I.t("day.title", F.dayTitleArgs(fromTs)) + (o.today ? I.t("hero.range.asOf", { time: F.fmtClock(now) }) : "");
+    } else if (kind === "month") {
+        rangeText = I.t("hero.range.month", {
+            month: F.monthTitle(stats.range.from || stats.range.to),
+            from: F.fmtDay(stats.range.from),
+            to: F.fmtDay(stats.range.to),
+        });
+    } else {
+        rangeText = I.t("hero.range.all", { day: F.fmtDay(now) });
+    }
+    const bigSize = o.dense ? 28 : 34;
+    return sectionCard({ pad: o.dense ? 14 : 16, gap: 12 }, [
+        ui.row({ w: "full", gap: 8, align: "center" }, kids([
+            ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
+                ui.text(label, { size: 11, color: "text-weaker", noWrap: true }),
+                ui.text(rangeText, { size: 11, color: "text-weak", noWrap: true, truncate: true }),
+            ]),
+            cachePill(view, hit),
+        ])),
+        ui.divider({ color: "border-weak" }),
+        ui.row({ w: "full", gap: 12, align: "end" }, [
+            ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
+                ui.row({ gap: 6, align: "end" }, [
+                    ui.text(F.fmtTokens(total), {
+                        size: bigSize,
+                        weight: "semibold",
+                        color: "text-strong",
+                        lineHeight: bigSize + 4,
+                        tabular: true,
+                        noWrap: true,
+                        help: I.t("range.totalHelp", { total: F.fmtInt(total) }),
+                    }),
+                    ui.text("tokens", { size: 12, color: "text-weaker", lineHeight: 18, noWrap: true }),
+                ]),
+                ui.text(I.t("range.exact", { total: F.fmtInt(total) }), { size: 10.5, color: "text-weaker", tabular: true, noWrap: true, truncate: true }),
+            ]),
+            ui.col({ align: "end", gap: 2, shrink: false }, [
+                ui.text(I.t("range.cost"), { size: 10.5, color: "text-weaker", noWrap: true }),
+                ui.text(F.fmtCost(stats.cost), {
+                    size: 20,
+                    weight: "semibold",
+                    color: stats.cost > 0 ? "text-strong" : "text-weak",
+                    tabular: true,
+                    noWrap: true,
+                }),
+            ]),
+        ]),
+        compositionBar(view, t, 10),
+        compositionLegend(view, t),
+    ]);
+}
+
+function rangeStatCards(view, stats) {
+    const calls = D.num(stats.tools && stats.tools.totals.calls);
+    const succeeded = D.num(stats.tools && stats.tools.totals.succeeded);
+    const failed = D.num(stats.tools && stats.tools.totals.failed);
+    const unfinished = D.num(stats.tools && stats.tools.totals.unfinished);
+    const successRate = calls > 0 ? succeeded / calls : null;
+    const total = D.totalTokens(stats.tokens);
+    const avgPerStep = stats.steps > 0 ? total / stats.steps : 0;
+    return ui.row({ w: "full", cols: 4, gap: 10, align: "stretch" }, [
+        metricCard("sessions", I.t("stat.sessions"), F.fmtInt(stats.sessions), {
+            color: "avatar-blue",
+            sub: stats.subagents > 0 ? I.t("stat.sessions.subAgents", { count: stats.subagents }) : I.t("stat.sessions.noSubAgents"),
+            help: I.t("stat.sessions.help", { sessions: F.fmtInt(stats.sessions), subagents: F.fmtInt(stats.subagents) }),
+        }),
+        metricCard("prompts", I.t("stat.prompts"), F.fmtInt(stats.prompts), { color: "avatar-cyan", sub: I.t("stat.prompts.sub") }),
+        metricCard("steps", I.t("stat.steps"), F.fmtInt(stats.steps), {
+            color: "avatar-purple",
+            sub: I.t("stat.steps.sub", { avg: F.fmtTokens(avgPerStep) }),
+            help: I.t("stat.steps.help", { avg: F.fmtInt(avgPerStep) }),
+        }),
+        metricCard("toolCalls", I.t("stat.toolCalls"), F.fmtInt(calls), {
+            color: "avatar-green",
+            sub: I.t("stat.toolCalls.sub", { succeeded: F.fmtInt(succeeded), failed: F.fmtInt(failed) }),
+            subColor: failed > 0 ? "status-danger" : "text-weaker",
+            help: unfinished > 0 ? I.t("stat.toolCalls.help", { n: F.fmtInt(unfinished) }) : undefined,
+        }),
+        metricCard("toolRate", I.t("stat.toolRate"), successRate === null ? "—" : F.fmtPercent(successRate), {
+            color: "avatar-green",
+            sub: failed > 0 ? I.t("stat.toolRate.sub", { n: F.fmtInt(failed) }) : I.t("stat.toolRate.ok"),
+            subColor: failed > 0 ? "status-danger" : "status-success",
+        }),
+        metricCard("active", I.t("stat.active"), F.fmtInt(stats.activeDays), { color: "avatar-orange", sub: I.t("stat.active.sub", { n: F.fmtInt(stats.streak) }) }),
+        metricCard("cache", I.t("stat.cache"), F.fmtPercent(D.cacheHitRate(stats.tokens)), {
+            color: "avatar-cyan",
+            sub: I.t("stat.cache.sub", { tokens: F.fmtTokens(stats.tokens.cacheRead) }),
+            subColor: F.cacheTone(D.cacheHitRate(stats.tokens)) === "success" ? "status-success" : "text-weaker",
+        }),
+        metricCard("models", I.t("stat.models"), F.fmtInt(stats.models.length), {
+            color: "avatar-purple",
+            sub: stats.models.length ? I.t("stat.models.top", { model: stats.models[0].model.id || I.t("format.modelUnknown") }) : I.t("stat.models.none"),
+        }),
+    ]);
+}
+
+// ---- Daily heatmap (calendar contribution grid) ------------------------------------------
+
+const HEAT_FILL = "avatar-blue";
+const HEAT_EMPTY = "surface-3";
+const HEAT_OPACITY = [0, 0.28, 0.5, 0.72, 1];
+
+function heatLevel(value, max) {
+    if (!(value > 0) || !(max > 0)) return 0;
+    const r = value / max;
+    if (r <= 0.25) return 1;
+    if (r <= 0.5) return 2;
+    if (r <= 0.75) return 3;
+    return 4;
+}
+
+/**
+ * GitHub-style daily usage board: `weeks` columns of 7 cells, ending today.
+ * Each cell's tooltip shows that day's usage; pressing a cell calls `onSelect(dayKey)`.
+ */
+function heatmapCard(view, opts) {
+    const o = opts || {};
+    const heat = o.heat && typeof o.heat === "object" ? o.heat : {};
+    const weeks = Math.max(1, Math.round(D.num(o.weeks || heat.weeks || 16)));
+    const cell = Math.max(8, Math.round(D.num(o.cell) || 32));
+    const gap = Math.max(1, Math.round(D.num(o.gap) || 5));
+    const todayKey = o.todayKey || heat.todayKey || F.zoneDateKey(Date.now());
+    const startTs =
+        typeof heat.startTs === "number" && heat.startTs > 0 && heat.startTs <= Date.now()
+            ? heat.startTs
+            : F.addZoneDays(F.startOfZoneDay(Date.now()), -(weeks * 7 - 1));
+    const byKey = heat.byKey && typeof heat.byKey === "object" ? heat.byKey : {};
+    const quotaPct = typeof o.quotaPercent === "number" && isFinite(o.quotaPercent) ? o.quotaPercent : null;
+    const monthTotal = D.num(o.monthTotal);
+    const currentMonth = todayKey.slice(0, 7);
+
+    const infos = [];
+    let max = 0;
+    let sum = 0;
+    let peak = null;
+    for (let i = 0; i < weeks * 7; i++) {
+        const t = startTs + i * 86400000;
+        const key = F.zoneDateKey(t);
+        const parts = F.zoneParts(t);
+        const future = key > todayKey;
+        const entry = byKey[key];
+        const value = key === todayKey && typeof o.todayTotal === "number" ? D.num(o.todayTotal) : D.num(entry && entry.total);
+        const info = { key, day: parts.day, month: parts.month, future, value };
+        infos.push(info);
+        if (!future) {
+            if (value > max) max = value;
+            sum += value;
+            if (value > 0 && (!peak || value > peak.value)) peak = info;
+        }
+    }
+
+    function tipFor(info) {
+        let tip = I.t("heat.tip", {
+            date: F.fmtMonthDayParts(info.month, info.day),
+            value: info.value > 0 ? I.t("heat.value", { tokens: F.fmtTokens(info.value) }) : I.t("heat.none"),
+        });
+        if (o.metric === "quota" && quotaPct !== null && monthTotal > 0 && info.value > 0 && info.key.slice(0, 7) === currentMonth) {
+            const est = quotaPct * (info.value / monthTotal);
+            tip += I.t("heat.tip.quota", { pct: F.fmtPercent(est / 100, 1) });
+        }
+        return tip;
+    }
+
+    const columns = [];
+    for (let w = 0; w < weeks; w++) {
+        const cells = [];
+        for (let r = 0; r < 7; r++) {
+            const info = infos[w * 7 + r];
+            if (!info || info.future) {
+                cells.push(ui.box({ key: "hmf-" + w + "-" + r, w: cell, h: cell }));
+                continue;
+            }
+            const level = heatLevel(info.value, max);
+            const style = {
+                key: "hm-" + info.key,
+                w: cell,
+                h: cell,
+                radius: Math.max(2, Math.round(cell / 5)),
+                fill: level === 0 ? HEAT_EMPTY : HEAT_FILL,
+                opacity: level === 0 ? 1 : HEAT_OPACITY[level],
+                cursor: "pointer",
+                label: tipFor(info),
+                help: I.t("heat.help", { tip: tipFor(info) }),
+                helpSide: "top",
+                onPress: handler(view, () => {
+                    if (typeof o.onSelect === "function") o.onSelect(info.key);
+                }),
+            };
+            if (o.selectedKey === info.key) {
+                style.outline = "accent";
+                style.outlineWidth = 2;
+            } else if (info.key === todayKey) {
+                style.outline = "border-strong";
+                style.outlineWidth = 1;
+            }
+            cells.push(ui.box(style));
+        }
+        columns.push(ui.col({ key: "hw-" + w, w: cell, shrink: false, gap: gap }, cells));
+    }
+
+    const labels = I.isZh() ? ["一", "", "三", "", "五", "", "日"] : ["M", "", "W", "", "F", "", "S"];
+    const weekdayCol = ui.col(
+        { key: "hw-days", w: 14, shrink: false, gap: gap, align: "center" },
+        labels.map((label, r) =>
+            ui.text(label, { key: "hwl-" + r, size: 8.5, color: "text-weaker", h: cell, lineHeight: cell, textAlign: "center", noWrap: true })
+        )
+    );
+
+    const weeksText = I.t("heat.note.weeks", { count: weeks });
+    const note = sum > 0
+        ? weeksText +
+          I.t("heat.note.total", { tokens: F.fmtTokens(sum) }) +
+          (peak
+              ? I.t("heat.note.peak", { tokens: F.fmtTokens(peak.value), date: F.fmtMonthNumDay(peak.month, peak.day) })
+              : "")
+        : weeksText;
+    const headerRow = cardHeader(view, "dot-grid", o.title || I.t("heat.title"), note);
+    if (heat.loading && !heat.fetchedAt) {
+        return sectionCard({ gap: 9 }, [
+            headerRow,
+            ui.text(I.t("heat.loading", { weeks }), { size: 11.5, color: "text-weaker" }),
+        ]);
+    }
+    const legendItems = [
+        ui.text(I.t("heat.less"), { size: 10, color: "text-weaker", noWrap: true }),
+        ui.box({ w: 10, h: 10, radius: 2, fill: HEAT_EMPTY }),
+    ].concat(
+        HEAT_OPACITY.slice(1).map((op, i) => ui.box({ key: "hl-" + i, w: 10, h: 10, radius: 2, fill: HEAT_FILL, opacity: op })),
+        [
+            ui.text(I.t("heat.more"), { size: 10, color: "text-weaker", noWrap: true }),
+            ui.spacer(),
+            o.metric === "quota" && quotaPct !== null && monthTotal > 0
+                ? ui.text(I.t("heat.legend.quota"), { size: 10, color: "text-weaker", noWrap: true, truncate: true, shrink: true })
+                : ui.text(I.t("heat.legend.tokens"), { size: 10, color: "text-weaker", noWrap: true, truncate: true, shrink: true }),
+        ]
+    );
+
+    return sectionCard({ gap: 9 }, kids([
+        headerRow,
+        o.subtitle ? ui.text(o.subtitle, { size: 10.5, color: "text-weaker", noWrap: true, truncate: true }) : null,
+        ui.row({ w: "full", gap: 6, align: "start", justify: "center", py: 2 }, [weekdayCol].concat(columns)),
+        heat.error ? ui.text(I.t("heat.error.partial", { error: heat.error }), { size: 10, color: "status-danger", noWrap: true, truncate: true }) : null,
+        ui.row({ w: "full", gap: 5, align: "center" }, legendItems),
+    ]));
+}
+
+// ---- Subscription quota (OpenCode Go allowance / Console budgets) -----------------------
+
+function meterRow(view, label, meter, color, now, key) {
+    const percent = Math.max(0, Math.min(100, D.num(meter.percent)));
+    const danger = meter.limited || percent >= 100;
+    return ui.col({ key: "meter-" + key, w: "full", gap: 4 }, kids([
+        ui.row({ w: "full", gap: 8, align: "center" }, kids([
+            dot(danger ? "status-danger" : color || "accent", 6),
+            ui.text(label, { size: 11.5, color: "text-weak", noWrap: true }),
+            meter.limited ? ui.text(I.t("quota.limited"), { size: 10.5, color: "status-danger", weight: "semibold", noWrap: true }) : null,
+            ui.spacer(),
+            ui.text(F.fmtPercent(percent / 100, 1), {
+                size: 13,
+                weight: "semibold",
+                color: danger ? "status-danger" : "text-strong",
+                tabular: true,
+                noWrap: true,
+                help: I.t("quota.usageHelp", {
+                    used: F.fmtPercent(percent / 100, 1),
+                    left: F.fmtPercent(Math.max(0, 100 - percent) / 100, 1),
+                }),
+            }),
+        ])),
+        ui.row({ w: "full", h: 8, radius: 4, clip: 4, fill: "surface-3", gap: 0 }, kids([
+            percent > 0 ? ui.box({ w: percent + "%", h: "full", fill: danger ? "status-danger" : color || "accent", radius: 4 }) : null,
+        ])),
+        meter.resetsAt ? ui.text(I.t("quota.resets", { time: F.fmtWhen(meter.resetsAt, now) }), { size: 10, color: "text-weaker", tabular: true, noWrap: true }) : null,
+    ]));
+}
+
+/** Monthly subscription quota card: OpenCode Go windows (monthly / weekly / 5h) + Console budgets. */
+function quotaCard(view, limits, monthStats, opts) {
+    const o = opts || {};
+    const now = o.now || Date.now();
+    const err = o.error;
+    const total = monthStats ? D.totalTokens(monthStats.tokens) : 0;
+    const workspaceName = limits && limits.workspace && limits.workspace.name ? limits.workspace.name : "OpenCode Go";
+    const children = [];
+    children.push(cardHeader(view, "window-analytics", I.t("quota.title"), workspaceName));
+    if (monthStats) {
+        children.push(
+            ui.text(I.t("quota.monthUsage", { tokens: F.fmtTokens(total), exact: F.fmtInt(total), cost: F.fmtCost(monthStats.cost) }), {
+                size: 10.5,
+                color: "text-weaker",
+                tabular: true,
+                noWrap: true,
+                truncate: true,
+            })
+        );
+    }
+    if (err && !limits) {
+        children.push(ui.text(I.t("quota.error", { error: err }), { size: 11, color: "status-danger", wrap: true, maxLines: 2 }));
+        children.push(ui.text(I.t("quota.error.hint"), { size: 10.5, color: "text-weaker", wrap: true }));
+    } else if (!limits) {
+        children.push(
+            ui.text(I.t("quota.none"), {
+                size: 11,
+                color: "text-weak",
+                wrap: true,
+                maxLines: 3,
+            })
+        );
+    } else {
+        const go = limits.go;
+        if (go) {
+            const monthly = go.monthly;
+            const pct = Math.max(0, Math.min(100, D.num(monthly.percent)));
+            const danger = monthly.limited || pct >= 100;
+            children.push(
+                ui.col({ w: "full", gap: 5 }, kids([
+                    ui.row({ w: "full", gap: 8, align: "center" }, kids([
+                        ui.text(I.t("quota.monthly"), { size: 11, color: "text-weak", noWrap: true }),
+                        monthly.limited ? ui.text(I.t("quota.limited"), { size: 10.5, weight: "semibold", color: "status-danger", noWrap: true }) : null,
+                        ui.spacer(),
+                        monthly.resetsAt
+                            ? ui.text(I.t("quota.resets", { time: F.fmtWhen(monthly.resetsAt, now) }), { size: 10, color: "text-weaker", tabular: true, noWrap: true })
+                            : null,
+                    ])),
+                    ui.row({ w: "full", gap: 8, align: "end" }, [
+                        ui.text(F.fmtPercent(pct / 100, 1), {
+                            size: 30,
+                            weight: "semibold",
+                            color: danger ? "status-danger" : "text-strong",
+                            lineHeight: 34,
+                            tabular: true,
+                            noWrap: true,
+                            help: I.t("quota.monthlyHelp", { pct: F.fmtPercent(pct / 100, 1) }),
+                        }),
+                        ui.text(I.t("quota.remaining", { pct: F.fmtPercent(Math.max(0, 100 - pct) / 100, 1) }), {
+                            size: 11,
+                            color: "text-weaker",
+                            lineHeight: 22,
+                            tabular: true,
+                            noWrap: true,
+                        }),
+                    ]),
+                    ui.row({ w: "full", h: 10, radius: 5, clip: 5, fill: "surface-3", gap: 0 }, kids([
+                        pct > 0 ? ui.box({ w: pct + "%", h: "full", fill: danger ? "status-danger" : "accent", radius: 5 }) : null,
+                    ])),
+                ]))
+            );
+            children.push(ui.divider({ color: "border-weak" }));
+            children.push(meterRow(view, I.t("quota.weekly"), go.weekly, "avatar-cyan", now, "weekly"));
+            children.push(meterRow(view, I.t("quota.rolling"), go.rolling, "avatar-purple", now, "rolling"));
+        }
+        if (Array.isArray(limits.budgets) && limits.budgets.length > 0) {
+            if (go) children.push(ui.divider({ color: "border-weak" }));
+            for (const b of limits.budgets.slice(0, 4)) {
+                const pct = b.limit > 0 ? Math.max(0, Math.min(100, (b.spent / b.limit) * 100)) : 0;
+                const danger = pct >= 100;
+                children.push(
+                    ui.col({ key: "budget-" + b.id, w: "full", gap: 4 }, kids([
+                        ui.row({ w: "full", gap: 8, align: "center" }, kids([
+                            ui.text(b.shared ? I.t("quota.budget.shared") : I.t("quota.budget"), { size: 11.5, color: "text-weak", noWrap: true }),
+                            ui.spacer(),
+                            ui.text(F.fmtCost(b.spent) + " / " + F.fmtCost(b.limit), {
+                                size: 11.5,
+                                weight: "semibold",
+                                color: danger ? "status-danger" : "text-strong",
+                                tabular: true,
+                                noWrap: true,
+                            }),
+                        ])),
+                        ui.row({ w: "full", h: 8, radius: 4, clip: 4, fill: "surface-3", gap: 0 }, kids([
+                            pct > 0 ? ui.box({ w: pct + "%", h: "full", fill: danger ? "status-danger" : "accent", radius: 4 }) : null,
+                        ])),
+                        b.resetsAt ? ui.text(I.t("quota.resets", { time: F.fmtWhen(b.resetsAt, now) }), { size: 10, color: "text-weaker", tabular: true, noWrap: true }) : null,
+                    ]))
+                );
+            }
+        }
+        if (!go && (!limits.budgets || limits.budgets.length === 0)) {
+            children.push(
+                ui.text(I.t("quota.noGo"), { size: 11, color: "text-weak", wrap: true, maxLines: 3 })
+            );
+        }
+        if (limits.workspace && limits.workspace.name) {
+            children.push(ui.text(I.t("quota.workspace", { name: limits.workspace.name }), { size: 10, color: "text-weaker", noWrap: true, truncate: true, help: limits.workspace.usageURL }));
+        }
+    }
+    return sectionCard({ pad: 16, gap: 10 }, children);
+}
+
+module.exports = {
+    TOKEN_SEGMENTS,
+    BAR_COLORS,
+    kids,
+    dot,
+    sectionCard,
+    cardHeader,
+    compositionBar,
+    compositionLegend,
+    cachePill,
+    miniMetric,
+    metricCard,
+    compactMetrics,
+    tokenCards,
+    toolUsageCard,
+    activityCard,
+    modelsCard,
+    sessionsCard,
+    rangeHeroCard,
+    rangeStatCards,
+    heatmapCard,
+    quotaCard,
+};
