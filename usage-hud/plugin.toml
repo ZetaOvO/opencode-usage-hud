@@ -1,6 +1,6 @@
 id = "usage-hud"
 name = "Usage HUD"
-version = "0.1.0"
+version = "0.2.0"
 contract = "1.20"
 description = "Floating Token, cache, tool-call and cost usage monitor for OpenCode Desktop (V2 Rune plugin)."
 entry = "init.js"
@@ -15,3 +15,6 @@ name = "hud.tab"
 
 [[stores]]
 name = "hud.metric"
+
+[[stores]]
+name = "hud.style"

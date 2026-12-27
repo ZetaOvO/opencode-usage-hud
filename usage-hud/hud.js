@@ -6,6 +6,7 @@ const F = require("./format.js");
 const D = require("./data.js");
 const W = require("./widgets.js");
 const I = require("./i18n.js");
+const S = require("./styles.js");
 
 function handler(view, fn) {
     return view.Handler(fn);
@@ -22,10 +23,11 @@ function numDays(days) {
 function header(view, env, expanded) {
     const state = env.state;
     const online = state.online !== false;
+    const palette = S.current();
     return ui.col({ w: "full", gap: 0 }, [
         ui.row({ w: "full", h: 46, px: 14, gap: 8, align: "center", fill: "bg-base" }, W.kids([
-            ui.box({ w: 28, h: 28, radius: 8, fill: "accent-subtle", center: true }, [
-                ui.icon("window-analytics", { size: 16, color: "accent" }),
+            ui.box({ w: 28, h: 28, radius: 8, fill: palette.accentSoft, center: true }, [
+                ui.icon("window-analytics", { size: 16, color: palette.accent }),
             ]),
             ui.text("OpenCode Usage", { size: 13, weight: "semibold", color: "text-strong", noWrap: true }),
             ui.box({
@@ -47,6 +49,23 @@ function header(view, env, expanded) {
                 disabled: state.refreshing,
                 onPress: handler(view, env.actions.refresh),
             }),
+            ui.box({
+                key: "hud-style",
+                shrink: false,
+                help: I.t("style.help", {
+                    name: W.styleLabel(palette),
+                    next: W.styleLabel(S.paletteFor(S.nextStyle(palette.id))),
+                }),
+                helpSide: "bottom",
+            }, [
+                ui.button({
+                    key: "hud-style-cycle",
+                    text: W.styleLabel(palette),
+                    variant: "ghost",
+                    size: "small",
+                    onPress: handler(view, env.actions.nextStyle),
+                }),
+            ]),
             ui.button({
                 text: expanded ? I.t("header.collapse") : I.t("header.expand"),
                 icon: expanded ? "collapse" : "expand",
@@ -177,6 +196,7 @@ function sessionEmpty(view, env, opts) {
 
 function buildCompact(view, env, props) {
     const state = env.state;
+    S.use(state.style);
     const bodyChildren = [];
     let bodyStyle = { w: "full", grow: 1, px: 16, pt: 12, pb: 12, gap: 10, align: "stretch" };
 
@@ -600,6 +620,7 @@ function dayTab(view, env, key) {
 
 function buildExpanded(view, env, props) {
     const state = env.state;
+    S.use(state.style);
     const tab = state.tab || "session";
     const dayKey = tab === "month" ? state.dayKey : null;
     const nodes =
@@ -637,6 +658,7 @@ function buildExpanded(view, env, props) {
 }
 
 function buildHud(view, env, props) {
+    S.use(env.state && env.state.style);
     if (env.state.expanded) return buildExpanded(view, env, props);
     return buildCompact(view, env, props);
 }

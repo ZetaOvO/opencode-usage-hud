@@ -16,6 +16,7 @@ const D = require("./data.js");
 const H = require("./hud.js");
 const P = require("./panel.js");
 const I = require("./i18n.js");
+const S = require("./styles.js");
 
 const PLUGIN_ID = "usage-hud";
 const HUD_ID = "hud";
@@ -57,6 +58,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const expandedStore = Store.Value("hud.expanded", false);
     const tabStore = Store.Value("hud.tab", "session");
     const metricStore = Store.Value("hud.metric", "tokens");
+    const styleStore = Store.Value("hud.style", S.DEFAULT_STYLE);
     const autoOpenedStore = Store.Memory("hud.autoOpened", false);
 
     function normalizeTab(value) {
@@ -91,6 +93,7 @@ module.exports = plugin.defineWindow((ctx) => {
         expanded: !!expandedStore.Get(),
         tab: normalizeTab(tabStore.Get()),
         metric: normalizeMetric(metricStore.Get()),
+        style: S.normalizeStyle(styleStore.Get()),
         // Trailing daily usage board (month tab): filled lazily by `ensureHeatmap`.
         heat: { byKey: {}, loading: false, fetchedAt: 0, error: null, weeks: HEAT_WEEKS, startTs: 0, todayKey: "" },
         // Day opened from the heatmap: `{ key, stats, loading, error, fetchedAt }` or null.
@@ -654,6 +657,18 @@ module.exports = plugin.defineWindow((ctx) => {
         changed.Fire();
     }
 
+    /** Picks a colour style (see styles.js); the header buttons cycle, the palette commands pick. */
+    function setStyle(id) {
+        const next = S.normalizeStyle(id);
+        if (styleStore.Get() !== next) styleStore.Set(next);
+        state.style = next;
+        changed.Fire();
+    }
+
+    function nextStyle() {
+        setStyle(S.nextStyle(state.style));
+    }
+
     /** Opens the day detail sub-view from the monthly heatmap. */
     function openDay(key) {
         if (typeof key !== "string" || !F.zoneDayBounds(key)) return;
@@ -699,6 +714,8 @@ module.exports = plugin.defineWindow((ctx) => {
             setExpanded,
             setTab,
             setMetric,
+            setStyle,
+            nextStyle,
             openDay,
             closeDay,
             openHud,
@@ -738,6 +755,13 @@ module.exports = plugin.defineWindow((ctx) => {
         const next = normalizeMetric(value);
         if (state.metric !== next) {
             state.metric = next;
+            changed.Fire();
+        }
+    });
+    styleStore.Changed.Connect((value) => {
+        const next = S.normalizeStyle(value);
+        if (state.style !== next) {
+            state.style = next;
             changed.Fire();
         }
     });
@@ -830,6 +854,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 expandedStore.Version(),
                 tabStore.Version(),
                 metricStore.Version(),
+                styleStore.Version(),
                 props.width,
                 props.height,
                 view.dark ? "d" : "l",
@@ -851,6 +876,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const version = [
                 PLUGIN_ID + "-panel",
                 changed.Version(),
+                styleStore.Version(),
                 props.sessionId || "",
                 props.width || 0,
                 props.height || 0,
@@ -901,6 +927,21 @@ module.exports = plugin.defineWindow((ctx) => {
         run: () => {
             toggleExpanded();
         },
+    });
+
+    S.STYLES.forEach((style, i) => {
+        const name = I.t("style." + style.id);
+        ctx.AddCommand({
+            id: "style-" + style.id,
+            title: I.t("command.style.title", { name }),
+            description: I.t("command.style.description", { name }),
+            keywords: I.t("command.style.keywords"),
+            group: "Usage",
+            order: 610 + i,
+            run: () => {
+                setStyle(style.id);
+            },
+        });
     });
 
     try {

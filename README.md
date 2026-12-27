@@ -6,7 +6,7 @@
 
 A floating usage monitor for OpenCode Desktop V2, packaged as a Rune GUI plugin named `usage-hud`. It shows how many tokens the current session has spent, along with today's, this month's and all-time usage, without leaving the desktop.
 
-The compact window is always on top and small enough to park in a corner. Expanded, it becomes a dashboard with four tabs; the month tab adds a daily usage heatmap and, when the local server reports OpenCode Go or Console limits, a view of subscription quota usage. A side panel and a title bar item bring the same numbers into the main window.
+The compact window is always on top and small enough to park in a corner. Expanded, it becomes a dashboard with four tabs; the month tab adds a daily usage heatmap and, when the local server reports OpenCode Go or Console limits, a view of subscription quota usage. A side panel and a title bar item bring the same numbers into the main window. Three colour styles — OpenCode, FreeCode and Terminal — can be switched from the HUD header or the command palette.
 
 Everything is read from the local OpenCode server through the plugin host. The plugin does not modify sessions, prompts, or configuration, and it sends nothing to external services.
 
@@ -28,13 +28,34 @@ Everything is read from the local OpenCode server through the plugin host. The p
 | Month `本月` | Natural month in UTC+08:00. A switch at the top toggles between Token usage `Token 消耗` and Subscription quota `月订阅额度消耗`. Below it sit the hero card, metric cards, the 16-week daily heatmap, the daily activity bar chart and rankings for tools, models and sessions. |
 | All time `全部时间` | Everything from the first session to now: the same style of cards, a 30-day activity chart and cumulative rankings. |
 
-The expanded state, active tab and month metric are kept in the host's plugin stores (`hud.expanded`, `hud.tab`, `hud.metric`), so they survive a restart. The compact HUD opens once after the plugin is first enabled; after that the shortcut or command palette toggles it.
+The expanded state, active tab, month metric and colour style are kept in the host's plugin stores (`hud.expanded`, `hud.tab`, `hud.metric`, `hud.style`), so they survive a restart. The compact HUD opens once after the plugin is first enabled; after that the shortcut or command palette toggles it.
 
 ## Language
 
 The interface follows the language chosen in OpenCode Desktop. Simplified Chinese (`zh`) switches the HUD, side panel, commands and formatting to Chinese; English and all other languages use English. Number and date formatting follow the same choice: `128.39万` and `12月24日 周四` on the Chinese side, `1.28M` and `Thursday, December 24, 2026` in English.
 
 Messages live in `locales/en.json` and `locales/zh.json`, with an embedded copy in `catalogs.js` so the plugin still renders on hosts that do not expose the `I18n` service. Changing the app language redraws the HUD and the side panel; the command titles and other strings the host registers at load time use the language active when the plugin loads.
+
+## Styles
+
+The HUD and the side panel come with three colour styles. A style is a palette of the host's semantic colour tokens: it changes the accent, the token series (input, output, reasoning, cache read, cache write), the chart bars, the heatmap and the quota meters, and nothing else.
+
+| Style | Name in the UI | Palette |
+| --- | --- | --- |
+| `opencode` | `OpenCode` | The default. Blue input, green output, purple reasoning, cyan cache read, orange cache write; blue heatmap; cyan and purple quota meters. |
+| `freecode` | `FreeCode` | Purple input, cyan output, yellow reasoning, green cache read, pink cache write; purple heatmap; cyan and yellow quota meters. |
+| `terminal` | `Terminal` (`终端` in the Chinese UI) | Blue input, cyan output, yellow reasoning, green cache read, purple cache write; green heatmap; green and yellow quota meters. |
+
+Switch styles in either of two ways:
+
+| Action | How |
+| --- | --- |
+| Cycle styles | Click the style name at the top right of the HUD (compact or expanded) or of the side panel. Each click moves OpenCode → FreeCode → Terminal → OpenCode; the hover tooltip names the current style and the one a click switches to. |
+| Pick a style | Run `Usage HUD style: OpenCode`, `Usage HUD style: FreeCode` or `Usage HUD style: Terminal` from the command palette (Chinese UI: `用量悬浮窗风格：…`). |
+
+The choice is stored in `hud.style` and applies to the HUD and the side panel together. A missing or unknown value falls back to `OpenCode` without rewriting the store.
+
+Styles are colour-only. The plugin draws through the host's declarative UI primitives, which take semantic colour tokens rather than CSS, hex colours or fonts; typography, spacing and layout are the same in every style, so `Terminal` is a neon palette on host tokens, not a literal terminal look. The screenshots below were taken for 0.1.0 and do not yet show the style button in the header.
 
 ## Screenshots
 
@@ -127,6 +148,7 @@ To try the plugin without installing it, quit the running app and launch it with
 | Expand or collapse | `Expand` / `Collapse` at the top right, or the command `Usage HUD: expand / collapse` (`展开` / `收起`, command `用量悬浮窗：展开 / 收起`) |
 | Open or hide the side panel | `Ctrl+Shift+Y` (`Cmd+Shift+Y` on macOS), the slash command `/usage-hud`, or a click on the token item in the title bar |
 | Refresh now | The circular arrow `Refresh usage` at the top right of the HUD |
+| Switch colour style | The style name at the top right of the HUD or the side panel cycles between OpenCode, FreeCode and Terminal; see [Styles](#styles) |
 
 The four tab buttons sit right below the HUD title bar, with the last refresh time on the right. The Session tab follows the session routed on the left side of the main window; the other three tabs use server-side aggregates.
 
@@ -164,6 +186,7 @@ Refreshes are driven by `message.*` and `session.*` events with a 0.65 second de
 | Heatmap requests | The first visit to the Month tab sends 112 daily stat requests, six at a time. Most local servers answer quickly, but on a slow machine the heatmap takes a moment to fill in. Nothing is prefetched while the HUD is closed; only today is refreshed while the Month tab is open. |
 | Window chrome | Auxiliary plugin windows have no borderless drag API, so the HUD keeps the system title bar and cannot be made click-through. Docking to the top-right of the main window, with DPI-aware clamping to the display work area, uses `Windows.ParentBounds()` and `Windows.Displays()` from host 1.22 and later; on a 1.20 host the system chooses the initial position. |
 | Language | The interface follows the app language and ships English and Simplified Chinese catalogs. Other languages, including Traditional Chinese (`zht`), fall back to English for now. |
+| Colour styles | Styles remap the host's semantic colour tokens only; typography and layout are shared, so the three styles differ in colour, not in shape. |
 | Platforms | Developed and tested on Windows. The manifest allows macOS and Linux, but neither has been verified. |
 
 ## Repository layout
@@ -184,6 +207,7 @@ opencode-usage-hud/
    ├─ hud.js           Compact HUD and expanded dashboard
    ├─ widgets.js       Shared widgets: metric cards, split bar, activity chart, ranking lists, heatmap
    ├─ panel.js         Session side panel
+   ├─ styles.js        Colour style palettes (OpenCode, FreeCode, Terminal) as host colour tokens
    ├─ data.js          Requests and normalisation for sessions, messages, stats, limits and rankings
    ├─ format.js        Language-aware number, token, percent, cost, time and duration formatting
    ├─ i18n.js          Host I18n binding and fallback translator
@@ -199,7 +223,7 @@ Only `plugin.toml`, the allowed script and data files, and the host's `locales/<
 
 The plugin is plain CommonJS written for ES2021, with no build step; `node --check` passes on every file. The UI uses only the `ui.*` primitives and `view.Memo` / `view.Handler` available in contract 1.20, with semantic theme tokens for colour, so it follows the app's light and dark themes and does not depend on 1.22 widgets. `catalogs.js` is generated from `locales/en.json` and `locales/zh.json` and kept in sync with them.
 
-Development was checked with a Node script that mocks the host (`@opencode/plugin`, `@opencode/ui`, and the `Server`, `Sessions`, `Store`, `Windows`, `Layout` and `I18n` services). It covers startup, auto-open, compact and expanded rendering, all four tabs, the quota switch, opening a day from the heatmap, returning to the month, the side panel, the title bar item and offline error states, and validates every `ui.*` call against the 1.20 type declarations. The same flows are run with the Chinese catalog, the English catalog, a mock host without the `I18n` service (where the embedded Chinese catalog is used), and a third language that falls back to English. The mock host is a development tool and is not shipped here. The numbers in the screenshots came from a second pass against the same mock with the fictional fixture described at the top of this file.
+Development was checked with a Node script that mocks the host (`@opencode/plugin`, `@opencode/ui`, and the `Server`, `Sessions`, `Store`, `Windows`, `Layout` and `I18n` services). It covers startup, auto-open, compact and expanded rendering, all four tabs, the quota switch, opening a day from the heatmap, returning to the month, the side panel, the title bar item and offline error states, and validates every `ui.*` call against the 1.20 type declarations. For styles it cycles and picks all three, renders every tab in each of them, and checks that every colour the plugin emits is a host colour token. The same flows are run with the Chinese catalog, the English catalog, a mock host without the `I18n` service (where the embedded Chinese catalog is used), and a third language that falls back to English. The mock host is a development tool and is not shipped here. The numbers in the screenshots came from a second pass against the same mock with the fictional fixture described at the top of this file.
 
 ## License
 

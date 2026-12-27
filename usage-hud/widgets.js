@@ -8,16 +8,25 @@ const ui = require("@opencode/ui");
 const F = require("./format.js");
 const D = require("./data.js");
 const I = require("./i18n.js");
+const S = require("./styles.js");
 
-const TOKEN_SEGMENTS = [
-    { key: "input", color: "avatar-blue" },
-    { key: "cacheRead", color: "avatar-cyan" },
-    { key: "output", color: "avatar-green" },
-    { key: "reasoning", color: "avatar-purple" },
-    { key: "cacheWrite", color: "avatar-orange" },
-];
+// Colour tokens of the five Token-composition segments, taken from the active style palette.
+function tokenSegments() {
+    const series = S.current().series;
+    return [
+        { key: "input", color: series.input },
+        { key: "cacheRead", color: series.cacheRead },
+        { key: "output", color: series.output },
+        { key: "reasoning", color: series.reasoning },
+        { key: "cacheWrite", color: series.cacheWrite },
+    ];
+}
 
-const BAR_COLORS = ["accent", "avatar-blue", "avatar-cyan", "avatar-purple", "avatar-green", "avatar-orange", "avatar-yellow", "avatar-red", "avatar-pink"];
+/** Localized name of the active style (or of the given palette object). */
+function styleLabel(palette) {
+    const p = palette || S.current();
+    return I.t("style." + p.id);
+}
 
 function kids(list) {
     return list.filter((item) => item !== null && item !== undefined && item !== false);
@@ -60,7 +69,7 @@ function compositionBar(view, tokens, height) {
     if (total <= 0) {
         return ui.row({ key: "composition-bar", w: "full", h: h, radius: radius, fill: "surface-3" });
     }
-    const segments = TOKEN_SEGMENTS.filter((seg) => t[seg.key] > 0).map((seg) =>
+    const segments = tokenSegments().filter((seg) => t[seg.key] > 0).map((seg) =>
         ui.box({
             key: "seg-" + seg.key,
             w: ((t[seg.key] / total) * 100).toFixed(3) + "%",
@@ -81,7 +90,7 @@ function compositionLegend(view, tokens, opts) {
     const t = D.normalizeTokens(tokens);
     const total = D.totalTokens(t);
     if (total <= 0) return ui.text(I.t("composition.empty"), { size: 10.5, color: "text-weaker" });
-    const items = TOKEN_SEGMENTS.filter((seg) => t[seg.key] > 0).map((seg) =>
+    const items = tokenSegments().filter((seg) => t[seg.key] > 0).map((seg) =>
         ui.row({ key: "legend-" + seg.key, gap: 5, align: "center", shrink: true }, [
             dot(seg.color, 6),
             ui.text(I.t("token." + seg.key), { size: 10.5, color: "text-weak", noWrap: true }),
@@ -161,12 +170,13 @@ function metricCard(key, label, value, opts) {
 /** Four compact cards used inside the small HUD window. */
 function compactMetrics(view, tokens) {
     const t = D.normalizeTokens(tokens);
+    const p = S.current();
     const help = (key, value) => I.t("tokenCard." + key + ".help", { total: F.fmtInt(value) });
     return ui.row({ w: "full", cols: 4, gap: 8, align: "stretch" }, [
-        miniMetric("in", I.t("tokenCard.input"), t.input, "avatar-blue", help("input", t.input)),
-        miniMetric("out", I.t("tokenCard.output"), t.output, "avatar-green", help("output", t.output)),
-        miniMetric("reason", I.t("tokenCard.reasoning"), t.reasoning, "avatar-purple", help("reasoning", t.reasoning)),
-        miniMetric("cache", I.t("tokenCard.cacheRead"), t.cacheRead, "avatar-cyan", help("cacheRead", t.cacheRead)),
+        miniMetric("in", I.t("tokenCard.input"), t.input, p.series.input, help("input", t.input)),
+        miniMetric("out", I.t("tokenCard.output"), t.output, p.series.output, help("output", t.output)),
+        miniMetric("reason", I.t("tokenCard.reasoning"), t.reasoning, p.series.reasoning, help("reasoning", t.reasoning)),
+        miniMetric("cache", I.t("tokenCard.cacheRead"), t.cacheRead, p.series.cacheRead, help("cacheRead", t.cacheRead)),
     ]);
 }
 
@@ -175,31 +185,32 @@ function tokenCards(view, tokens, cols) {
     const t = D.normalizeTokens(tokens);
     const total = D.totalTokens(t);
     const hit = D.cacheHitRate(t);
+    const p = S.current();
     const help = (key, value) => I.t("tokenCard." + key + ".help", { total: F.fmtInt(value) });
     return ui.row({ w: "full", cols: cols || 5, gap: 10, align: "stretch" }, [
         metricCard("in", I.t("tokenCard.input"), F.fmtTokens(t.input), {
-            color: "avatar-blue",
+            color: p.series.input,
             sub: F.fmtShare(t.input, total),
             help: help("input", t.input),
         }),
         metricCard("cacheRead", I.t("tokenCard.cacheRead"), F.fmtTokens(t.cacheRead), {
-            color: "avatar-cyan",
+            color: p.series.cacheRead,
             sub: I.t("tokenCards.hit", { rate: F.fmtPercent(hit) }),
             subColor: F.cacheTone(hit) === "success" ? "status-success" : F.cacheTone(hit) === "danger" ? "status-danger" : "text-weaker",
             help: help("cacheRead", t.cacheRead),
         }),
         metricCard("out", I.t("tokenCard.output"), F.fmtTokens(t.output), {
-            color: "avatar-green",
+            color: p.series.output,
             sub: F.fmtShare(t.output, total),
             help: help("output", t.output),
         }),
         metricCard("reason", I.t("tokenCard.reasoning"), F.fmtTokens(t.reasoning), {
-            color: "avatar-purple",
+            color: p.series.reasoning,
             sub: F.fmtShare(t.reasoning, total),
             help: help("reasoning", t.reasoning),
         }),
         metricCard("cacheWrite", I.t("tokenCard.cacheWrite"), F.fmtTokens(t.cacheWrite), {
-            color: "avatar-orange",
+            color: p.series.cacheWrite,
             sub: F.fmtShare(t.cacheWrite, total),
             help: help("cacheWrite", t.cacheWrite),
         }),
@@ -232,7 +243,8 @@ function toolUsageCard(view, data, opts) {
     const maxCalls = entries.reduce((m, e) => Math.max(m, D.num(e.calls)), 1);
     const nameW = dense ? 88 : 132;
     const rateW = dense ? 50 : 66;
-    const barColor = (i) => (i === 0 ? "accent" : BAR_COLORS[(i + 1) % BAR_COLORS.length]);
+    const p = S.current();
+    const barColor = (i) => (i === 0 ? p.accent : p.bars[(i + 1) % p.bars.length]);
 
     const rows = entries.map((entry, i) => {
         const pct = Math.max(2, Math.round((D.num(entry.calls) / maxCalls) * 100));
@@ -285,6 +297,7 @@ function toolUsageCard(view, data, opts) {
 
 function activityCard(view, opts) {
     const o = opts || {};
+    const p = S.current();
     const series = Array.isArray(o.series) ? o.series : [];
     const chartH = o.height || 84;
     const n = series.length;
@@ -305,7 +318,7 @@ function activityCard(view, opts) {
                 w: "full",
                 h: barH,
                 radius: 3,
-                fill: d.steps > 0 ? "accent" : "surface-3",
+                fill: d.steps > 0 ? p.accent : "surface-3",
                 help: d.key + " · " + I.t("count.steps", { count: d.steps }),
             }),
             label
@@ -328,6 +341,7 @@ function activityCard(view, opts) {
 
 function modelsCard(view, models, opts) {
     const o = opts || {};
+    const p = S.current();
     const list = (Array.isArray(models) ? models : []).slice(0, o.limit || 6);
     const dense = !!o.dense;
     const maxTotal = list.reduce((m, x) => Math.max(m, x.total), 1);
@@ -349,7 +363,7 @@ function modelsCard(view, models, opts) {
                 ),
             ]),
             ui.row({ w: barW, h: 6, radius: 3, clip: 3, fill: "surface-3", gap: 0, shrink: false }, [
-                ui.box({ w: share + "%", h: "full", fill: i === 0 ? "accent" : "avatar-blue", radius: 3 }),
+                ui.box({ w: share + "%", h: "full", fill: i === 0 ? p.accent : p.bars[1], radius: 3 }),
             ]),
             ui.col({ w: dense ? 78 : 96, align: "end", gap: 2, shrink: false }, [
                 ui.text(F.fmtTokens(entry.total), { size: 12, weight: "semibold", color: "text-strong", tabular: true, noWrap: true, help: F.fmtInt(entry.total) + " tokens" }),
@@ -469,37 +483,38 @@ function rangeStatCards(view, stats) {
     const successRate = calls > 0 ? succeeded / calls : null;
     const total = D.totalTokens(stats.tokens);
     const avgPerStep = stats.steps > 0 ? total / stats.steps : 0;
+    const p = S.current();
     return ui.row({ w: "full", cols: 4, gap: 10, align: "stretch" }, [
         metricCard("sessions", I.t("stat.sessions"), F.fmtInt(stats.sessions), {
-            color: "avatar-blue",
+            color: p.series.input,
             sub: stats.subagents > 0 ? I.t("stat.sessions.subAgents", { count: stats.subagents }) : I.t("stat.sessions.noSubAgents"),
             help: I.t("stat.sessions.help", { sessions: F.fmtInt(stats.sessions), subagents: F.fmtInt(stats.subagents) }),
         }),
-        metricCard("prompts", I.t("stat.prompts"), F.fmtInt(stats.prompts), { color: "avatar-cyan", sub: I.t("stat.prompts.sub") }),
+        metricCard("prompts", I.t("stat.prompts"), F.fmtInt(stats.prompts), { color: p.series.output, sub: I.t("stat.prompts.sub") }),
         metricCard("steps", I.t("stat.steps"), F.fmtInt(stats.steps), {
-            color: "avatar-purple",
+            color: p.series.reasoning,
             sub: I.t("stat.steps.sub", { avg: F.fmtTokens(avgPerStep) }),
             help: I.t("stat.steps.help", { avg: F.fmtInt(avgPerStep) }),
         }),
         metricCard("toolCalls", I.t("stat.toolCalls"), F.fmtInt(calls), {
-            color: "avatar-green",
+            color: p.series.cacheRead,
             sub: I.t("stat.toolCalls.sub", { succeeded: F.fmtInt(succeeded), failed: F.fmtInt(failed) }),
             subColor: failed > 0 ? "status-danger" : "text-weaker",
             help: unfinished > 0 ? I.t("stat.toolCalls.help", { n: F.fmtInt(unfinished) }) : undefined,
         }),
         metricCard("toolRate", I.t("stat.toolRate"), successRate === null ? "—" : F.fmtPercent(successRate), {
-            color: "avatar-green",
+            color: p.series.cacheRead,
             sub: failed > 0 ? I.t("stat.toolRate.sub", { n: F.fmtInt(failed) }) : I.t("stat.toolRate.ok"),
             subColor: failed > 0 ? "status-danger" : "status-success",
         }),
-        metricCard("active", I.t("stat.active"), F.fmtInt(stats.activeDays), { color: "avatar-orange", sub: I.t("stat.active.sub", { n: F.fmtInt(stats.streak) }) }),
+        metricCard("active", I.t("stat.active"), F.fmtInt(stats.activeDays), { color: p.series.cacheWrite, sub: I.t("stat.active.sub", { n: F.fmtInt(stats.streak) }) }),
         metricCard("cache", I.t("stat.cache"), F.fmtPercent(D.cacheHitRate(stats.tokens)), {
-            color: "avatar-cyan",
+            color: p.series.output,
             sub: I.t("stat.cache.sub", { tokens: F.fmtTokens(stats.tokens.cacheRead) }),
             subColor: F.cacheTone(D.cacheHitRate(stats.tokens)) === "success" ? "status-success" : "text-weaker",
         }),
         metricCard("models", I.t("stat.models"), F.fmtInt(stats.models.length), {
-            color: "avatar-purple",
+            color: p.series.reasoning,
             sub: stats.models.length ? I.t("stat.models.top", { model: stats.models[0].model.id || I.t("format.modelUnknown") }) : I.t("stat.models.none"),
         }),
     ]);
@@ -507,7 +522,6 @@ function rangeStatCards(view, stats) {
 
 // ---- Daily heatmap (calendar contribution grid) ------------------------------------------
 
-const HEAT_FILL = "avatar-blue";
 const HEAT_EMPTY = "surface-3";
 const HEAT_OPACITY = [0, 0.28, 0.5, 0.72, 1];
 
@@ -526,6 +540,7 @@ function heatLevel(value, max) {
  */
 function heatmapCard(view, opts) {
     const o = opts || {};
+    const heatFill = S.current().heat;
     const heat = o.heat && typeof o.heat === "object" ? o.heat : {};
     const weeks = Math.max(1, Math.round(D.num(o.weeks || heat.weeks || 16)));
     const cell = Math.max(8, Math.round(D.num(o.cell) || 32));
@@ -587,7 +602,7 @@ function heatmapCard(view, opts) {
                 w: cell,
                 h: cell,
                 radius: Math.max(2, Math.round(cell / 5)),
-                fill: level === 0 ? HEAT_EMPTY : HEAT_FILL,
+                fill: level === 0 ? HEAT_EMPTY : heatFill,
                 opacity: level === 0 ? 1 : HEAT_OPACITY[level],
                 cursor: "pointer",
                 label: tipFor(info),
@@ -636,7 +651,7 @@ function heatmapCard(view, opts) {
         ui.text(I.t("heat.less"), { size: 10, color: "text-weaker", noWrap: true }),
         ui.box({ w: 10, h: 10, radius: 2, fill: HEAT_EMPTY }),
     ].concat(
-        HEAT_OPACITY.slice(1).map((op, i) => ui.box({ key: "hl-" + i, w: 10, h: 10, radius: 2, fill: HEAT_FILL, opacity: op })),
+        HEAT_OPACITY.slice(1).map((op, i) => ui.box({ key: "hl-" + i, w: 10, h: 10, radius: 2, fill: heatFill, opacity: op })),
         [
             ui.text(I.t("heat.more"), { size: 10, color: "text-weaker", noWrap: true }),
             ui.spacer(),
@@ -688,6 +703,7 @@ function meterRow(view, label, meter, color, now, key) {
 /** Monthly subscription quota card: OpenCode Go windows (monthly / weekly / 5h) + Console budgets. */
 function quotaCard(view, limits, monthStats, opts) {
     const o = opts || {};
+    const p = S.current();
     const now = o.now || Date.now();
     const err = o.error;
     const total = monthStats ? D.totalTokens(monthStats.tokens) : 0;
@@ -752,13 +768,13 @@ function quotaCard(view, limits, monthStats, opts) {
                         }),
                     ]),
                     ui.row({ w: "full", h: 10, radius: 5, clip: 5, fill: "surface-3", gap: 0 }, kids([
-                        pct > 0 ? ui.box({ w: pct + "%", h: "full", fill: danger ? "status-danger" : "accent", radius: 5 }) : null,
+                        pct > 0 ? ui.box({ w: pct + "%", h: "full", fill: danger ? "status-danger" : p.accent, radius: 5 }) : null,
                     ])),
                 ]))
             );
             children.push(ui.divider({ color: "border-weak" }));
-            children.push(meterRow(view, I.t("quota.weekly"), go.weekly, "avatar-cyan", now, "weekly"));
-            children.push(meterRow(view, I.t("quota.rolling"), go.rolling, "avatar-purple", now, "rolling"));
+            children.push(meterRow(view, I.t("quota.weekly"), go.weekly, p.quota.weekly, now, "weekly"));
+            children.push(meterRow(view, I.t("quota.rolling"), go.rolling, p.quota.rolling, now, "rolling"));
         }
         if (Array.isArray(limits.budgets) && limits.budgets.length > 0) {
             if (go) children.push(ui.divider({ color: "border-weak" }));
@@ -779,7 +795,7 @@ function quotaCard(view, limits, monthStats, opts) {
                             }),
                         ])),
                         ui.row({ w: "full", h: 8, radius: 4, clip: 4, fill: "surface-3", gap: 0 }, kids([
-                            pct > 0 ? ui.box({ w: pct + "%", h: "full", fill: danger ? "status-danger" : "accent", radius: 4 }) : null,
+                            pct > 0 ? ui.box({ w: pct + "%", h: "full", fill: danger ? "status-danger" : p.accent, radius: 4 }) : null,
                         ])),
                         b.resetsAt ? ui.text(I.t("quota.resets", { time: F.fmtWhen(b.resetsAt, now) }), { size: 10, color: "text-weaker", tabular: true, noWrap: true }) : null,
                     ]))
@@ -799,8 +815,8 @@ function quotaCard(view, limits, monthStats, opts) {
 }
 
 module.exports = {
-    TOKEN_SEGMENTS,
-    BAR_COLORS,
+    tokenSegments,
+    styleLabel,
     kids,
     dot,
     sectionCard,

@@ -7,6 +7,7 @@ const F = require("./format.js");
 const D = require("./data.js");
 const W = require("./widgets.js");
 const I = require("./i18n.js");
+const S = require("./styles.js");
 
 function handler(view, fn) {
     return view.Handler(fn);
@@ -145,12 +146,14 @@ function monthCard(view, stats) {
  */
 function renderPanel(view, env, props) {
     const state = env.state;
+    S.use(state.style);
+    const palette = S.current();
     const sid = props && props.sessionId ? props.sessionId : null;
     const entry = sid && env.getSessionEntry ? env.getSessionEntry(sid) : null;
     const online = state.online !== false;
     const header = ui.row({ w: "full", gap: 8, align: "center", shrink: false }, W.kids([
-        ui.box({ w: 28, h: 28, radius: 8, fill: "accent-subtle", center: true }, [
-            ui.icon("window-analytics", { size: 16, color: "accent" }),
+        ui.box({ w: 28, h: 28, radius: 8, fill: palette.accentSoft, center: true }, [
+            ui.icon("window-analytics", { size: 16, color: palette.accent }),
         ]),
         ui.col({ grow: 1, shrink: true, minW: 0, gap: 1 }, [
             ui.text(I.t("panel.title"), { size: 13, weight: "semibold", color: "text-strong", noWrap: true }),
@@ -162,6 +165,22 @@ function renderPanel(view, env, props) {
                       : I.t("panel.offline"),
                 { size: 10.5, color: online ? "text-weaker" : "status-danger", tabular: true, noWrap: true, truncate: true }
             ),
+        ]),
+        ui.box({
+            key: "panel-style",
+            shrink: false,
+            help: I.t("style.help", {
+                name: W.styleLabel(palette),
+                next: W.styleLabel(S.paletteFor(S.nextStyle(palette.id))),
+            }),
+        }, [
+            ui.button({
+                key: "panel-style-cycle",
+                text: W.styleLabel(palette),
+                variant: "ghost",
+                size: "small",
+                onPress: handler(view, env.actions.nextStyle),
+            }),
         ]),
         ui.iconButton({
             icon: "refresh",
