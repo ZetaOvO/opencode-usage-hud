@@ -814,6 +814,370 @@ function quotaCard(view, limits, monthStats, opts) {
     return sectionCard({ pad: 16, gap: 10 }, children);
 }
 
+// ---- Free tier limit hits and quota reset times ------------------------------------------
+//
+// Free-limit reset times are estimated from `retryAfterMs`; paid reset times come from
+// `resetsAt` in the usage limits API. The compact strip and the panel card show the latest
+// status of both; the expanded card lists each free-limit episode with the usage counted
+// between the previous recovery point and the hit.
+
+function freeResetText(info) {
+    if (!info || info.state === "none") return { text: I.t("limit.free.none"), color: "text-weaker" };
+    if (info.state === "upcoming") {
+        return { text: I.t("limit.free.upcoming", { time: F.fmtWhen(info.resetAt, info.at) }), color: "status-warning" };
+    }
+    if (info.state === "passed") {
+        return { text: I.t("limit.free.passed", { time: F.fmtWhen(info.resetAt, info.at) }), color: "status-success" };
+    }
+    return { text: I.t("limit.free.hit", { time: F.fmtWhen(info.episode.startAt, info.at) }), color: "text-weak" };
+}
+
+function paidResetText(info) {
+    if (!info || !info.next || info.state === "none") return { text: I.t("limit.paid.none"), color: "text-weaker" };
+    const time = F.fmtWhen(info.next.resetsAt, info.at);
+    if (info.state === "passed") return { text: I.t("limit.paid.passed", { time }), color: "text-weak" };
+    return {
+        text: I.t("limit.paid.next", { time }),
+        color: info.limited ? "status-danger" : "text-weak",
+    };
+}
+
+function paidResetName(item) {
+    if (item.kind === "monthly") return I.t("limit.paid.monthly");
+    if (item.kind === "weekly") return I.t("limit.paid.weekly");
+    if (item.kind === "rolling") return I.t("limit.paid.rolling");
+    return I.t(item.shared ? "limit.paid.budgetShared" : "limit.paid.budget");
+}
+
+function paidResetSummary(info) {
+    if (!info || !Array.isArray(info.list) || info.list.length === 0) return "";
+    return info.list.map((item) => paidResetName(item) + " " + F.fmtWhen(item.resetsAt, info.at)).join(" · ");
+}
+
+function paidResetHelp(info) {
+    const summary = paidResetSummary(info);
+    return summary ? summary + " · " + I.t("limit.paid.help") : I.t("limit.paid.noneHelp");
+}
+
+function episodeDetailText(usage, includeSessions) {
+    if (includeSessions) {
+        return I.t("free.usageDetail", {
+            steps: F.fmtInt(usage.steps),
+            prompts: F.fmtInt(usage.prompts),
+            sessions: F.fmtInt(usage.sessions),
+            tools: F.fmtInt(usage.tools),
+        });
+    }
+    return I.t("free.stats", {
+        steps: F.fmtInt(usage.steps),
+        prompts: F.fmtInt(usage.prompts),
+        tools: F.fmtInt(usage.tools),
+    });
+}
+
+function episodeModelsText(usage) {
+    const models = Array.isArray(usage && usage.models) ? usage.models : [];
+    if (!models.length) return "";
+    return models.map((m) => F.modelLabel({ id: m.id, variant: m.v })).join(" / ");
+}
+
+function episodeHelp(episode, now) {
+    const parts = [
+        I.t("free.windowRange", { from: F.fmtDateTime(episode.from), to: F.fmtDateTime(episode.to) }),
+        I.t("free.history.count", { count: episode.eventCount }),
+    ];
+    if (episode.resetAt > 0) parts.push(I.t("free.history.resetEst", { time: F.fmtWhen(episode.resetAt, now) }));
+    if (episode.usage) {
+        const total = D.totalTokens(episode.usage.tokens);
+        parts.push(I.t("free.exactTokens", { total: F.fmtInt(total) }));
+        parts.push(episodeDetailText(episode.usage, true));
+        const models = episodeModelsText(episode.usage);
+        if (models) parts.push(I.t("free.models", { models }));
+        const hit = D.cacheHitRate(episode.usage.tokens);
+        if (hit !== null) parts.push(I.t("free.cacheHit", { rate: F.fmtPercent(hit) }));
+    }
+    parts.push(I.t("free.windowHelp"));
+    return parts.join(" · ");
+}
+
+/** Slim strip under the compact HUD's month summary: free-tier and paid quota reset status. */
+function limitStrip(view, opts) {
+    const o = opts || {};
+    const now = typeof o.now === "number" ? o.now : Date.now();
+    const freeInfo = D.freeResetInfo(o.episodes, now);
+    const paidInfo = D.paidResetInfo(o.limits, now);
+    const free =
+        freeInfo.state === "none" && o.loading
+            ? { text: I.t("limit.free.loading"), color: "text-weaker" }
+            : freeResetText(freeInfo);
+    const paid = paidResetText(paidInfo);
+    return ui.row(
+        {
+            key: "limit-strip",
+            w: "full",
+            fill: "surface-1",
+            border: "border-weak",
+            radius: 9,
+            px: 10,
+            py: 6,
+            gap: 7,
+            align: "center",
+            shrink: false,
+        },
+        kids([
+            ui.icon("clock", { size: 12, color: "text-weaker" }),
+            ui.text(I.t("limit.free.label"), { size: 10.5, color: "text-weaker", noWrap: true, shrink: false }),
+            ui.text(free.text, {
+                key: "limit-free-value",
+                size: 10.5,
+                weight: "medium",
+                color: free.color,
+                tabular: true,
+                noWrap: true,
+                truncate: true,
+                shrink: true,
+                grow: 1,
+                minW: 0,
+                help: I.t("limit.free.help"),
+            }),
+            ui.box({ w: 1, h: 12, fill: "border-weak", shrink: false }),
+            ui.text(I.t("limit.paid.label"), { size: 10.5, color: "text-weaker", noWrap: true, shrink: false }),
+            ui.text(paid.text, {
+                key: "limit-paid-value",
+                size: 10.5,
+                weight: "medium",
+                color: paid.color,
+                tabular: true,
+                noWrap: true,
+                truncate: true,
+                shrink: true,
+                maxW: 196,
+                help: paidResetHelp(paidInfo),
+            }),
+        ])
+    );
+}
+
+function freeEpisodeRow(view, episode, opts) {
+    const o = opts || {};
+    const now = typeof o.now === "number" ? o.now : Date.now();
+    const usage = episode.usage;
+    const hasUsage = !!usage;
+    const retryOnly = hasUsage && episode.retryOnly;
+    const when = F.fmtWhen(episode.startAt, now);
+    const resetText = episode.resetAt > 0
+        ? I.t("free.history.resetEst", { time: F.fmtWhen(episode.resetAt, now) })
+        : I.t("free.history.noReset");
+    const rightTop = !hasUsage
+        ? I.t("free.history.pending")
+        : retryOnly
+          ? I.t("free.history.retryRow")
+          : F.fmtTokens(episode.total) + " tokens";
+    const rightSub = hasUsage && !retryOnly ? episodeDetailText(usage, false) : retryOnly ? I.t("free.retryOnly.row") : "";
+    const tone = retryOnly ? "text-weaker" : episode.resetAt > now ? "status-warning" : "text-weaker";
+    return ui.row(
+        { key: "free-ep-" + episode.id, w: "full", gap: 10, align: "center", help: episodeHelp(episode, now) },
+        kids([
+            ui.icon(retryOnly ? "refresh" : "circle-exclamation", { size: 13, color: tone }),
+            ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, kids([
+                ui.row({ gap: 6, align: "center" }, kids([
+                    ui.text(when, { size: 11.5, weight: "medium", color: "text-strong", tabular: true, noWrap: true }),
+                    episode.eventCount > 1 ? ui.badge({ text: I.t("free.history.count", { count: episode.eventCount }) }) : null,
+                    o.latest ? ui.badge({ text: I.t("free.history.latest") }) : null,
+                ])),
+                ui.text(resetText, { size: 10, color: "text-weaker", tabular: true, noWrap: true, truncate: true }),
+            ])),
+            ui.col({ align: "end", shrink: false, gap: 2 }, kids([
+                ui.text(rightTop, {
+                    size: 12,
+                    weight: "semibold",
+                    color: hasUsage && !retryOnly ? "text-strong" : "text-weaker",
+                    tabular: true,
+                    noWrap: true,
+                }),
+                rightSub ? ui.text(rightSub, { size: 10, color: "text-weaker", tabular: true, noWrap: true }) : null,
+            ])),
+        ])
+    );
+}
+
+/** Expanded quota view: latest free-limit hit with its usage, plus recent episodes. */
+function freeLimitCard(view, opts) {
+    const o = opts || {};
+    const now = typeof o.now === "number" ? o.now : Date.now();
+    const episodes = Array.isArray(o.episodes) ? o.episodes : [];
+    const info = D.freeResetInfo(episodes, now);
+    const free = freeResetText(info);
+    const latest = episodes.length ? episodes[episodes.length - 1] : null;
+    const children = [];
+
+    children.push(cardHeader(view, "clock", I.t("free.title"), episodes.length ? I.t("free.count", { count: episodes.length }) : null));
+    children.push(
+        ui.row({ key: "free-status", w: "full", gap: 8, align: "center" }, kids([
+            dot(info.state === "upcoming" ? "status-warning" : info.state === "passed" ? "status-success" : "text-weaker", 6),
+            ui.text(free.text, {
+                size: 12.5,
+                weight: "semibold",
+                color: free.color,
+                tabular: true,
+                noWrap: true,
+                truncate: true,
+                shrink: true,
+                help: I.t("free.estimateHelp"),
+            }),
+        ]))
+    );
+
+    if (latest) {
+        children.push(ui.divider({ color: "border-weak" }));
+        children.push(
+            ui.row({ key: "free-latest-head", w: "full", gap: 8, align: "center" }, kids([
+                ui.text(I.t("free.latest"), { size: 11, weight: "medium", color: "text-weak", noWrap: true }),
+                ui.spacer(),
+                ui.text(I.t("free.hitAt", { time: F.fmtWhen(latest.startAt, now) }), {
+                    size: 10.5,
+                    color: "text-weaker",
+                    tabular: true,
+                    noWrap: true,
+                }),
+            ]))
+        );
+        if (!latest.usage) {
+            children.push(ui.text(I.t("free.usageLoading"), { size: 11.5, color: "text-weaker" }));
+        } else if (latest.retryOnly) {
+            children.push(
+                ui.col({ key: "free-latest-usage", w: "full", gap: 3 }, [
+                    ui.text(I.t("free.retryOnly.title"), { size: 13, weight: "semibold", color: "status-warning", noWrap: true }),
+                    ui.text(I.t("free.retryOnly.sub"), { size: 10.5, color: "text-weaker", wrap: true, maxLines: 2 }),
+                ])
+            );
+        } else {
+            const u = latest.usage;
+            const tokens = D.normalizeTokens(u.tokens);
+            const total = D.totalTokens(tokens);
+            const hit = D.cacheHitRate(tokens);
+            const models = episodeModelsText(u);
+            const metaLine =
+                I.t("free.windowRange", { from: F.fmtDateTime(latest.from), to: F.fmtDateTime(latest.to) }) +
+                (latest.eventCount > 1 ? " · " + I.t("free.history.count", { count: latest.eventCount }) : "") +
+                (models ? " · " + I.t("free.models", { models }) : "");
+            children.push(
+                ui.col({ key: "free-latest-usage", w: "full", gap: 5 }, [
+                    ui.row({ w: "full", gap: 10, align: "end" }, [
+                        ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, kids([
+                            ui.row({ gap: 6, align: "end" }, kids([
+                                ui.text(F.fmtTokens(total), {
+                                    size: 24,
+                                    weight: "semibold",
+                                    color: "text-strong",
+                                    lineHeight: 28,
+                                    tabular: true,
+                                    noWrap: true,
+                                    help: I.t("range.totalHelp", { total: F.fmtInt(total) }),
+                                }),
+                                ui.text("tokens", { size: 11, color: "text-weaker", lineHeight: 16, noWrap: true }),
+                                hit !== null
+                                    ? ui.text(I.t("free.cacheHit", { rate: F.fmtPercent(hit) }), {
+                                          size: 10.5,
+                                          color: "text-weaker",
+                                          tabular: true,
+                                          noWrap: true,
+                                      })
+                                    : null,
+                            ])),
+                            ui.text(episodeDetailText(u, true), { size: 10.5, color: "text-weak", tabular: true, noWrap: true, truncate: true }),
+                        ])),
+                        ui.col({ align: "end", gap: 2, shrink: false }, [
+                            ui.text(I.t("free.cost"), { size: 10.5, color: "text-weaker", noWrap: true }),
+                            ui.text(F.fmtCost(u.cost), {
+                                size: 18,
+                                weight: "semibold",
+                                color: u.cost > 0 ? "text-strong" : "text-weak",
+                                tabular: true,
+                                noWrap: true,
+                            }),
+                        ]),
+                    ]),
+                    ui.text(metaLine, {
+                        size: 10,
+                        color: "text-weaker",
+                        tabular: true,
+                        noWrap: true,
+                        truncate: true,
+                        help: I.t("free.windowHelp"),
+                    }),
+                ])
+            );
+        }
+    }
+
+    children.push(ui.divider({ color: "border-weak" }));
+    children.push(
+        ui.row({ key: "free-history-head", w: "full", gap: 8, align: "center" }, kids([
+            ui.text(I.t("free.history.title"), { size: 11, weight: "medium", color: "text-weak", noWrap: true }),
+            ui.spacer(),
+            ui.text(I.t("free.history.note"), { size: 10, color: "text-weaker", noWrap: true, truncate: true, shrink: true }),
+        ]))
+    );
+    if (episodes.length === 0) {
+        children.push(ui.text(o.loading ? I.t("free.loading") : I.t("free.empty"), { size: 11.5, color: "text-weaker" }));
+    } else {
+        const limit = Math.max(1, Math.round(D.num(o.limit) || 6));
+        const rows = episodes
+            .slice(-limit)
+            .reverse()
+            .map((ep, i) => freeEpisodeRow(view, ep, { now, latest: i === 0 }));
+        children.push(ui.col({ w: "full", gap: 8 }, rows));
+    }
+    if (o.error) {
+        children.push(ui.text(I.t("free.partialError", { error: o.error }), { size: 10, color: "text-weaker", noWrap: true, truncate: true }));
+    }
+    return sectionCard({ pad: 16, gap: 10 }, children);
+}
+
+/** Side panel card: free and paid quota reset times with the latest free-limit hit. */
+function resetCard(view, opts) {
+    const o = opts || {};
+    const now = typeof o.now === "number" ? o.now : Date.now();
+    const episodes = Array.isArray(o.episodes) ? o.episodes : [];
+    const freeInfo = D.freeResetInfo(episodes, now);
+    const paidInfo = D.paidResetInfo(o.limits, now);
+    const free = freeResetText(freeInfo);
+    const paid = paidResetText(paidInfo);
+    const latest = episodes.length ? episodes[episodes.length - 1] : null;
+    let latestText = o.loading ? I.t("limit.free.loading") : I.t("resets.latestNone");
+    let latestHelp = I.t("free.estimateHelp");
+    if (latest) {
+        const when = F.fmtWhen(latest.startAt, now);
+        if (!latest.usage) latestText = I.t("resets.latestPending", { time: when });
+        else if (latest.retryOnly) latestText = I.t("resets.latestRetry", { time: when });
+        else latestText = I.t("resets.latest", { time: when, tokens: F.fmtTokens(latest.total) });
+        latestHelp = episodeHelp(latest, now);
+    }
+    const freeTone = freeInfo.state === "upcoming" ? "status-warning" : freeInfo.state === "passed" ? "status-success" : "text-weaker";
+    const paidTone = paidInfo.limited ? "status-danger" : paidInfo.next ? "text-weak" : "text-weaker";
+    const paidSummary = paidResetSummary(paidInfo);
+
+    function row(key, tone, label, value, color, sub, subHelp, valueHelp) {
+        return ui.col({ key: key, w: "full", gap: 3 }, kids([
+            ui.row({ w: "full", gap: 8, align: "center" }, kids([
+                dot(tone, 6),
+                ui.text(label, { size: 11.5, color: "text-weak", noWrap: true }),
+                ui.spacer(),
+                ui.text(value, { size: 11.5, weight: "semibold", color: color, tabular: true, noWrap: true, help: valueHelp }),
+            ])),
+            sub ? ui.text(sub, { size: 10, color: "text-weaker", tabular: true, noWrap: true, truncate: true, help: subHelp }) : null,
+        ]));
+    }
+
+    return sectionCard({ pad: 14, gap: 9 }, [
+        cardHeader(view, "clock", I.t("resets.title"), null),
+        row("resets-free-row", freeTone, I.t("resets.free"), free.text, free.color, latestText, latestHelp, I.t("limit.free.help")),
+        ui.divider({ color: "border-weak" }),
+        row("resets-paid-row", paidTone, I.t("resets.paid"), paid.text, paid.color, paidSummary, paidResetHelp(paidInfo), paidResetHelp(paidInfo)),
+    ]);
+}
+
 module.exports = {
     tokenSegments,
     styleLabel,
@@ -836,4 +1200,11 @@ module.exports = {
     rangeStatCards,
     heatmapCard,
     quotaCard,
+    freeResetText,
+    paidResetText,
+    paidResetSummary,
+    paidResetHelp,
+    limitStrip,
+    freeLimitCard,
+    resetCard,
 };

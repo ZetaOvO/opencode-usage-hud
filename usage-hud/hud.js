@@ -203,6 +203,9 @@ function buildCompact(view, env, props) {
     if (!state.session) {
         bodyChildren.push(sessionEmpty(view, env, { card: { grow: 1, pad: 14, gap: 6 } }));
         if (state.monthStats) bodyChildren.push(monthStrip(view, env));
+        bodyChildren.push(
+            W.limitStrip(view, { episodes: state.freeLimit.episodes, limits: state.limits, loading: state.freeLimit.loading })
+        );
         return ui.col({ w: "full", h: "full", fill: "bg-base" }, [header(view, env, false), ui.col(bodyStyle, bodyChildren)]);
     }
 
@@ -272,7 +275,8 @@ function buildCompact(view, env, props) {
             ])),
             ui.text(I.t("compact.cost", { cost: F.fmtCost(s.cost) }), { size: 11.5, weight: "medium", color: "text-weak", tabular: true, noWrap: true }),
         ]),
-        monthStrip(view, env)
+        monthStrip(view, env),
+        W.limitStrip(view, { episodes: state.freeLimit.episodes, limits: state.limits, loading: state.freeLimit.loading })
     );
 
     return ui.col({ w: "full", h: "full", fill: "bg-base" }, [header(view, env, false), ui.col(bodyStyle, bodyChildren)]);
@@ -414,6 +418,15 @@ function rangeTab(view, env, kind) {
         out.push(metricToggle(view, env));
         if (state.metric === "quota") {
             out.push(W.quotaCard(view, state.limits, stats, { error: state.aggErrors ? state.aggErrors.limits : null, now }));
+            out.push(
+                W.freeLimitCard(view, {
+                    episodes: state.freeLimit.episodes,
+                    loading: state.freeLimit.loading,
+                    error: state.freeLimit.error || state.freeLimit.usageError,
+                    limit: 6,
+                    now,
+                })
+            );
         } else {
             out.push(W.rangeHeroCard(view, stats, kind, { now }));
             out.push(W.rangeStatCards(view, stats));

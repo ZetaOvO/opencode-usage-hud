@@ -11,6 +11,20 @@ const EMPTY_TOKENS = Object.freeze({ input: 0, output: 0, reasoning: 0, cacheRea
 const STATS_TIMEZONE = "Asia/Shanghai";
 const DAY_MS = 86400000;
 
+// Free-tier daily-limit tracking. The local server reports the limit as a message error
+// (`provider.free-limit`) on idle messages; hits within the same burst are merged into one
+// episode. `retryAfterMs` is only an estimate of when requests may be accepted again.
+const FREE_LIMIT_ERROR = "provider.free-limit";
+const FREE_EPISODE_GAP_MS = 20 * 60 * 1000;
+const FREE_SCAN_PAGE_SIZE = 200;
+const FREE_SCAN_MAX_PAGES = 10;
+const FREE_SCAN_CONCURRENCY = 5;
+const FREE_SCAN_MAX_SESSIONS = 200;
+const FREE_SCAN_EXTRA_PAGES = 4;
+const FREE_STORE_VERSION = 1;
+const FREE_STORE_MAX_EVENTS = 400;
+const FREE_STORE_MAX_USAGE = 48;
+
 function num(value) {
     const n = typeof value === "number" ? value : Number(value);
     return Number.isFinite(n) ? n : 0;
@@ -377,6 +391,10 @@ async function loadAggregates(request, now) {
         today: todayStats,
         limits: limitsReady ? normalizeLimits(limitsRes.json) : null,
         sessions: listRes && listRes.ok && listRes.json && Array.isArray(listRes.json.data) ? listRes.json.data : null,
+        sessionsCursor:
+            listRes && listRes.ok && listRes.json && listRes.json.cursor && typeof listRes.json.cursor.next === "string"
+                ? listRes.json.cursor.next
+                : null,
         errors: {
             month: monthRes && monthRes.ok && monthRes.json && monthRes.json.data ? null : httpError(monthRes),
             all: allRes && allRes.ok && allRes.json && allRes.json.data ? null : httpError(allRes),
@@ -414,8 +432,344 @@ function rankSessions(sessions, rangeStart, limit) {
     return limit ? rows.slice(0, limit) : rows;
 }
 
+// ---- Free daily limit: events, episodes, usage and persisted store ------------------------
+//
+// The free daily limit is not exposed by any allowance endpoint. What the local server does
+// record is the provider error on the session's idle (retry) messages:
+//   { type: "idle", id, time: { created }, error: { type: "provider.free-limit", retryAfterMs, ... } }
+// Compaction summaries may mention the same text but are neither assistant nor idle messages,
+// and assistant messages duplicate every idle error, so only idle rows are treated as events.
+// Events are deduplicated by message id; hits within 20 minutes of an episode's first hit are
+// merged into one episode. A "hit" is the episode's first event; the estimated reset time is
+// max(time.created + retryAfterMs) over its events.
+
+function normalizeFreeEvent(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const id = typeof raw.id === "string" && raw.id ? raw.id : null;
+    const sid = typeof raw.sid === "string" && raw.sid ? raw.sid : null;
+    const t = Math.round(num(raw.t));
+    if (!id || !sid || !(t > 0)) return null;
+    return { id, sid, t, r: Math.max(0, Math.round(num(raw.r))) };
+}
+
+function freeLimitEventFromMessage(sessionId, message) {
+    if (!message || typeof message !== "object" || message.type !== "idle") return null;
+    const error = message.error;
+    if (!error || typeof error !== "object" || error.type !== FREE_LIMIT_ERROR) return null;
+    const t = Math.round(num(message.time && message.time.created));
+    const id = typeof message.id === "string" ? message.id : "";
+    if (!sessionId || !id || !(t > 0)) return null;
+    return { id, sid: sessionId, t, r: Math.max(0, Math.round(num(error.retryAfterMs))) };
+}
+
+function normalizeUsageLite(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const t = normalizeTokens(raw.tokens);
+    const models = Array.isArray(raw.models)
+        ? raw.models
+              .filter((m) => m && typeof m === "object" && typeof m.id === "string" && m.id)
+              .slice(0, 4)
+              .map((m) => ({
+                  id: m.id,
+                  v: typeof m.v === "string" ? m.v : "",
+                  steps: num(m.steps),
+                  total: num(m.total),
+              }))
+        : [];
+    return {
+        tokens: { input: t.input, output: t.output, reasoning: t.reasoning, cacheRead: t.cacheRead, cacheWrite: t.cacheWrite },
+        cost: num(raw.cost),
+        steps: num(raw.steps),
+        prompts: num(raw.prompts),
+        sessions: num(raw.sessions),
+        tools: num(raw.tools),
+        models,
+    };
+}
+
+/** Shrinks normalized stats to the fields kept in the persisted per-episode usage cache. */
+function compactUsageLite(stats) {
+    if (!stats || typeof stats !== "object") return null;
+    const s = normalizeStats(stats);
+    return normalizeUsageLite({
+        tokens: s.tokens,
+        cost: s.cost,
+        steps: s.steps,
+        prompts: s.prompts,
+        sessions: s.sessions,
+        tools: s.tools.totals.calls,
+        models: s.models.slice(0, 4).map((m) => ({ id: m.model.id, v: m.model.variant || "", steps: m.steps, total: m.total })),
+    });
+}
+
+function freeUsageKey(episode) {
+    return episode.id + "|" + episode.from + "|" + episode.to;
+}
+
+function normalizeFreeStore(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const events = [];
+    const seen = new Set();
+    for (const item of Array.isArray(src.events) ? src.events : []) {
+        const ev = normalizeFreeEvent(item);
+        if (!ev || seen.has(ev.id)) continue;
+        seen.add(ev.id);
+        events.push(ev);
+    }
+    events.sort((a, b) => a.t - b.t || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const scanned = {};
+    if (src.scanned && typeof src.scanned === "object") {
+        for (const sid of Object.keys(src.scanned)) {
+            const v = Math.round(num(src.scanned[sid]));
+            if (sid && v >= 0) scanned[sid] = v;
+        }
+    }
+    const usage = {};
+    if (src.usage && typeof src.usage === "object") {
+        for (const key of Object.keys(src.usage)) {
+            const lite = normalizeUsageLite(src.usage[key]);
+            if (key && lite) usage[key] = lite;
+        }
+    }
+    return { v: FREE_STORE_VERSION, events, scanned, usage };
+}
+
+/**
+ * Builds episodes from deduplicated events and attaches cached usage. Each episode carries the
+ * stats window used for its "cost": from 00:00 or the previous episode's estimated reset up to
+ * the first hit. If the previous reset had not passed yet, the window collapses to the hit
+ * timestamp, which captures only the failed request (no new usage).
+ */
+function buildFreeLimitEpisodes(events, usageCache) {
+    const list = (Array.isArray(events) ? events : []).map(normalizeFreeEvent).filter(Boolean);
+    list.sort((a, b) => a.t - b.t || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const episodes = [];
+    let current = null;
+    for (const ev of list) {
+        if (!current || ev.t - current.startAt > FREE_EPISODE_GAP_MS) {
+            current = { id: ev.id, startAt: ev.t, endAt: ev.t, resetAt: 0, eventCount: 0, sessions: [], _seen: new Set() };
+            episodes.push(current);
+        }
+        if (ev.t > current.endAt) current.endAt = ev.t;
+        current.eventCount += 1;
+        if (!current._seen.has(ev.sid)) {
+            current._seen.add(ev.sid);
+            current.sessions.push(ev.sid);
+        }
+        if (ev.r > 0) {
+            const reset = ev.t + ev.r;
+            if (reset > current.resetAt) current.resetAt = reset;
+        }
+    }
+    const cache = usageCache && typeof usageCache === "object" ? usageCache : {};
+    let prev = null;
+    for (const ep of episodes) {
+        delete ep._seen;
+        const dayStart = F.startOfZoneDay(ep.startAt);
+        let from = dayStart;
+        if (prev) {
+            if (prev.resetAt >= ep.startAt) from = ep.startAt;
+            else if (prev.resetAt > dayStart) from = prev.resetAt;
+        }
+        ep.dayStart = dayStart;
+        ep.from = from;
+        ep.to = ep.startAt;
+        ep.usageKey = freeUsageKey(ep);
+        const cached = cache[ep.usageKey] ? normalizeUsageLite(cache[ep.usageKey]) : null;
+        ep.usage = cached;
+        ep.total = cached ? totalTokens(cached.tokens) : 0;
+        ep.retryOnly = !!cached && ep.total <= 0;
+        prev = ep;
+    }
+    return episodes;
+}
+
+function pruneFreeStore(store) {
+    let events = store.events;
+    if (events.length > FREE_STORE_MAX_EVENTS) events = events.slice(events.length - FREE_STORE_MAX_EVENTS);
+    const episodes = buildFreeLimitEpisodes(events, store.usage);
+    const withUsage = episodes.filter((ep) => ep.usage).slice(-FREE_STORE_MAX_USAGE);
+    const usage = {};
+    for (const ep of withUsage) usage[ep.usageKey] = ep.usage;
+    return { v: FREE_STORE_VERSION, events, scanned: store.scanned, usage };
+}
+
+/** Union of two persisted stores: events by id, scanned watermarks by max, usage by key. */
+function mergeFreeStore(base, incoming) {
+    const a = normalizeFreeStore(base);
+    const b = normalizeFreeStore(incoming);
+    const byId = new Map();
+    for (const ev of a.events) byId.set(ev.id, ev);
+    for (const ev of b.events) if (!byId.has(ev.id)) byId.set(ev.id, ev);
+    const events = Array.from(byId.values()).sort((x, y) => x.t - y.t || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+    const scanned = Object.assign({}, a.scanned);
+    for (const sid of Object.keys(b.scanned)) {
+        const v = b.scanned[sid];
+        if (typeof scanned[sid] !== "number" || v > scanned[sid]) scanned[sid] = v;
+    }
+    const usage = Object.assign({}, a.usage, b.usage);
+    return pruneFreeStore({ v: FREE_STORE_VERSION, events, scanned, usage });
+}
+
+/** Reads one session's idle messages (newest first) and collects free-limit events. */
+async function loadSessionLimitEvents(request, sessionId, maxPages) {
+    const encoded = encodeURIComponent(sessionId);
+    const events = [];
+    let rows = 0;
+    let path = "/api/session/" + encoded + "/message?type=idle&limit=" + FREE_SCAN_PAGE_SIZE + "&order=desc";
+    let previousCursor = null;
+    for (let page = 0; page < maxPages; page++) {
+        const res = await request("GET", path);
+        if (!res || !res.ok || !res.json || !Array.isArray(res.json.data)) {
+            return { ok: false, events, rows, status: res ? res.status : 0 };
+        }
+        rows += res.json.data.length;
+        for (const message of res.json.data) {
+            const ev = freeLimitEventFromMessage(sessionId, message);
+            if (ev) events.push(ev);
+        }
+        const next = res.json.cursor && typeof res.json.cursor.next === "string" ? res.json.cursor.next : null;
+        if (!next || next === previousCursor || res.json.data.length === 0) break;
+        previousCursor = next;
+        path = "/api/session/" + encoded + "/message?type=idle&limit=" + FREE_SCAN_PAGE_SIZE + "&cursor=" + encodeURIComponent(next);
+    }
+    return { ok: true, events, rows };
+}
+
+/**
+ * Scans sessions whose `time.updated` changed since the last successful scan (all sessions on
+ * the first scan) for free-limit idle messages. `sessions` is the first page from
+ * `/api/session?limit=50&order=desc`; `cursor` walks further pages when there are more sessions.
+ */
+async function scanFreeLimitEvents(request, sessions, opts) {
+    const o = opts || {};
+    const scanned = o.scanned && typeof o.scanned === "object" ? o.scanned : {};
+    const list = [];
+    const seen = new Set();
+    const addSession = (s) => {
+        if (!s || typeof s.id !== "string" || !s.id || seen.has(s.id) || list.length >= FREE_SCAN_MAX_SESSIONS) return;
+        seen.add(s.id);
+        list.push(s);
+    };
+    for (const s of Array.isArray(sessions) ? sessions : []) addSession(s);
+
+    let cursor = typeof o.cursor === "string" && o.cursor ? o.cursor : null;
+    let previousCursor = null;
+    for (let page = 0; cursor && cursor !== previousCursor && page < FREE_SCAN_EXTRA_PAGES && list.length < FREE_SCAN_MAX_SESSIONS; page++) {
+        const res = await request("GET", "/api/session?limit=50&cursor=" + encodeURIComponent(cursor));
+        if (!res || !res.ok || !res.json || !Array.isArray(res.json.data)) break;
+        for (const s of res.json.data) addSession(s);
+        previousCursor = cursor;
+        cursor = res.json.cursor && typeof res.json.cursor.next === "string" ? res.json.cursor.next : null;
+        if (res.json.data.length === 0) break;
+    }
+
+    const force = !!o.force;
+    const targets = [];
+    for (const s of list) {
+        const updated = Math.round(num(s.time && s.time.updated));
+        const before = scanned[s.id];
+        if (!force && typeof before === "number" && updated > 0 && before === updated) continue;
+        targets.push({ id: s.id, updated });
+    }
+    const nextScanned = Object.assign({}, scanned);
+    const events = [];
+    const failed = [];
+    let next = 0;
+    const worker = async () => {
+        while (next < targets.length) {
+            const target = targets[next++];
+            let res;
+            try {
+                res = await loadSessionLimitEvents(request, target.id, FREE_SCAN_MAX_PAGES);
+            } catch (_) {
+                res = { ok: false, events: [] };
+            }
+            if (!res.ok) {
+                failed.push(target.id);
+                continue;
+            }
+            for (const ev of res.events) events.push(ev);
+            nextScanned[target.id] = target.updated > 0 ? target.updated : 0;
+        }
+    };
+    const workers = [];
+    for (let i = 0; i < Math.min(FREE_SCAN_CONCURRENCY, targets.length); i++) workers.push(worker());
+    await Promise.all(workers);
+    return { ok: failed.length === 0, scanned: nextScanned, events, scannedCount: targets.length, failed };
+}
+
+function freeResetInfo(episodes, now) {
+    const at = typeof now === "number" ? now : Date.now();
+    const list = Array.isArray(episodes) ? episodes : [];
+    const latest = list.length ? list[list.length - 1] : null;
+    if (!latest) return { state: "none", episode: null, resetAt: 0, at };
+    if (!(latest.resetAt > 0)) return { state: "unknown", episode: latest, resetAt: 0, at };
+    return { state: latest.resetAt > at ? "upcoming" : "passed", episode: latest, resetAt: latest.resetAt, at };
+}
+
+/** Paid reset times from OpenCode Go windows and Console budgets, soonest first. */
+function paidResetList(limits) {
+    const out = [];
+    if (!limits || typeof limits !== "object") return out;
+    const go = limits.go;
+    if (go && typeof go === "object") {
+        for (const key of ["monthly", "weekly", "rolling"]) {
+            const meter = go[key];
+            if (meter && num(meter.resetsAt) > 0) {
+                out.push({
+                    id: key,
+                    kind: key,
+                    resetsAt: num(meter.resetsAt),
+                    percent: num(meter.percent),
+                    limited: !!meter.limited,
+                });
+            }
+        }
+    }
+    for (const b of Array.isArray(limits.budgets) ? limits.budgets : []) {
+        if (b && num(b.resetsAt) > 0) {
+            out.push({
+                id: "budget-" + b.id,
+                kind: "budget",
+                resetsAt: num(b.resetsAt),
+                percent: b.limit > 0 ? Math.max(0, Math.min(100, (b.spent / b.limit) * 100)) : 0,
+                limited: b.limit > 0 && b.spent >= b.limit,
+                shared: b.shared === true,
+            });
+        }
+    }
+    out.sort((a, b) => a.resetsAt - b.resetsAt);
+    return out;
+}
+
+function paidResetInfo(limits, now) {
+    const at = typeof now === "number" ? now : Date.now();
+    const list = paidResetList(limits);
+    // Prefer the soonest reset still in the future; if every meter is already past, show the
+    // most recent one as passed so a stale entry cannot hide the upcoming resets.
+    let next = null;
+    for (const item of list) {
+        if (item.resetsAt > at) {
+            next = item;
+            break;
+        }
+    }
+    const upcoming = !!next;
+    if (!next && list.length) next = list[list.length - 1];
+    return {
+        state: !next ? "none" : upcoming ? "upcoming" : "passed",
+        next,
+        list,
+        limited: list.some((item) => item.limited),
+        at,
+    };
+}
+
 module.exports = {
     EMPTY_TOKENS,
+    FREE_LIMIT_ERROR,
+    FREE_EPISODE_GAP_MS,
     num,
     normalizeTokens,
     totalTokens,
@@ -436,4 +790,15 @@ module.exports = {
     loadSession,
     loadAggregates,
     rankSessions,
+    freeLimitEventFromMessage,
+    normalizeUsageLite,
+    compactUsageLite,
+    normalizeFreeStore,
+    buildFreeLimitEpisodes,
+    mergeFreeStore,
+    loadSessionLimitEvents,
+    scanFreeLimitEvents,
+    freeResetInfo,
+    paidResetList,
+    paidResetInfo,
 };

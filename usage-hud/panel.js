@@ -256,6 +256,15 @@ function renderPanel(view, env, props) {
         );
 
     sections.push(
+        W.resetCard(view, {
+            episodes: state.freeLimit.episodes,
+            limits: state.limits,
+            loading: state.freeLimit.loading,
+            now: Date.now(),
+        })
+    );
+
+    sections.push(
         ui.text(I.t("panel.hint"), {
             size: 10.5,
             color: "text-weaker",

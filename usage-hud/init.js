@@ -59,6 +59,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const tabStore = Store.Value("hud.tab", "session");
     const metricStore = Store.Value("hud.metric", "tokens");
     const styleStore = Store.Value("hud.style", S.DEFAULT_STYLE);
+    const freeStore = Store.Value("hud.freeLimit", null);
     const autoOpenedStore = Store.Memory("hud.autoOpened", false);
 
     function normalizeTab(value) {
@@ -99,6 +100,17 @@ module.exports = plugin.defineWindow((ctx) => {
         // Day opened from the heatmap: `{ key, stats, loading, error, fetchedAt }` or null.
         dayKey: null,
         dayDetail: null,
+        // Free daily-limit events and episodes, merged with the persisted `hud.freeLimit` store.
+        freeLimit: {
+            events: [],
+            scanned: {},
+            usage: {},
+            episodes: [],
+            loading: false,
+            fetchedAt: 0,
+            error: null,
+            usageError: null,
+        },
     };
 
     function messageOf(error) {
@@ -255,6 +267,11 @@ module.exports = plugin.defineWindow((ctx) => {
                 state.limitsFetchedAt = agg.fetchedAt;
             }
             markOnline(!!(agg.month || agg.today || agg.all || agg.sessions));
+            if (Array.isArray(agg.sessions)) {
+                // The free-limit scan runs in the background; it redraws when events, usage
+                // or the loading state change, without holding up the regular refresh.
+                task.spawn(() => refreshFreeLimit(agg));
+            }
         } catch (error) {
             state.aggErrors = state.aggErrors || { month: null, all: null, sessions: null, today: null, limits: null };
             state.aggErrors.month = state.aggErrors.month || messageOf(error);
@@ -264,6 +281,156 @@ module.exports = plugin.defineWindow((ctx) => {
             state.aggLoading = false;
         }
     }
+
+    // ---- Free daily limit tracking -----------------------------------------------------
+    //
+    // Idle messages with `error.type = "provider.free-limit"` are scanned per session (only
+    // sessions whose `time.updated` changed since the last scan) and persisted in the
+    // `hud.freeLimit` Store.Value. Episodes and their stats windows are derived from that
+    // store; each episode's usage (tokens, steps, prompts, sessions, tool calls, models) is
+    // fetched once via the stats API and cached by its window key.
+
+    let freeScanRun = null;
+    let freeUsageRun = null;
+    // Set after a reconnect so the next scan ignores the persisted watermarks.
+    let freeRescanAll = false;
+
+    function freeStoreSnapshot() {
+        return { v: 1, events: state.freeLimit.events, scanned: state.freeLimit.scanned, usage: state.freeLimit.usage };
+    }
+
+    function applyFreeStore(store) {
+        state.freeLimit.events = store.events;
+        state.freeLimit.scanned = store.scanned;
+        state.freeLimit.usage = store.usage;
+        state.freeLimit.episodes = D.buildFreeLimitEpisodes(store.events, store.usage);
+    }
+
+    /** Merges local state into the persisted store, adopting anything another window wrote. */
+    function persistFreeStore() {
+        try {
+            const local = D.normalizeFreeStore(freeStoreSnapshot());
+            const remote = D.normalizeFreeStore(freeStore.Get());
+            const merged = D.mergeFreeStore(remote, local);
+            applyFreeStore(merged);
+            if (JSON.stringify(merged) !== JSON.stringify(remote)) freeStore.Set(merged);
+        } catch (error) {
+            console.warn("[usage-hud] free limit store unavailable: " + messageOf(error));
+        }
+    }
+
+    async function ensureFreeLimitUsage() {
+        if (freeUsageRun) return freeUsageRun;
+        const missing = state.freeLimit.episodes.filter((ep) => !ep.usage);
+        if (missing.length === 0) return;
+        const targets = missing.slice(-24);
+        freeUsageRun = (async () => {
+            let fetched = 0;
+            let lastError = null;
+            let next = 0;
+            const worker = async () => {
+                while (next < targets.length) {
+                    const episode = targets[next++];
+                    let res;
+                    try {
+                        res = await D.loadStats(request, episode.from, episode.to, false);
+                    } catch (error) {
+                        res = { ok: false, stats: null, error: messageOf(error) };
+                    }
+                    if (res && res.ok && res.stats) {
+                        const lite = D.compactUsageLite(res.stats);
+                        if (lite) {
+                            state.freeLimit.usage[episode.usageKey] = lite;
+                            fetched += 1;
+                            markOnline(true);
+                            continue;
+                        }
+                    }
+                    lastError = (res && res.error) || I.t("error.unknown");
+                }
+            };
+            const workers = [];
+            for (let i = 0; i < Math.min(3, targets.length); i++) workers.push(worker());
+            await Promise.all(workers);
+            freeUsageRun = null;
+            if (fetched > 0) {
+                state.freeLimit.usageError = null;
+                persistFreeStore();
+                changed.Fire();
+            }
+            if (lastError && fetched < targets.length) {
+                state.freeLimit.usageError = lastError;
+                changed.Fire();
+            }
+        })();
+        return freeUsageRun;
+    }
+
+    async function refreshFreeLimit(agg) {
+        if (!agg || !Array.isArray(agg.sessions) || freeScanRun) return freeScanRun;
+        state.freeLimit.loading = true;
+        freeScanRun = (async () => {
+            let dirty = false;
+            try {
+                const local = D.normalizeFreeStore(freeStoreSnapshot());
+                const base = D.mergeFreeStore(local, freeStore.Get());
+                if (JSON.stringify(base) !== JSON.stringify(local)) {
+                    applyFreeStore(base);
+                    dirty = true;
+                }
+                const force = freeRescanAll;
+                freeRescanAll = false;
+                const res = await D.scanFreeLimitEvents(request, agg.sessions, {
+                    cursor: agg.sessionsCursor || null,
+                    scanned: base.scanned,
+                    force,
+                });
+                if (res) {
+                    const candidate = D.mergeFreeStore(base, {
+                        v: 1,
+                        events: res.events || [],
+                        scanned: res.scanned || base.scanned,
+                        usage: {},
+                    });
+                    if (JSON.stringify(candidate) !== JSON.stringify(local)) {
+                        applyFreeStore(candidate);
+                        dirty = true;
+                    }
+                    state.freeLimit.error =
+                        res.failed && res.failed.length ? I.t("limit.partialError", { count: res.failed.length }) : null;
+                    state.freeLimit.fetchedAt = Date.now();
+                }
+            } catch (error) {
+                state.freeLimit.error = messageOf(error);
+            } finally {
+                state.freeLimit.loading = false;
+                freeScanRun = null;
+            }
+            if (dirty) persistFreeStore();
+            changed.Fire();
+            // A reconnect arrived while this scan was in flight: scan again right away.
+            if (freeRescanAll) requestRefresh({ delay: 0.2, force: true });
+            await ensureFreeLimitUsage();
+        })();
+        return freeScanRun;
+    }
+
+    try {
+        applyFreeStore(D.normalizeFreeStore(freeStore.Get()));
+    } catch (_) {}
+
+    freeStore.Changed.Connect((value) => {
+        try {
+            const local = D.normalizeFreeStore(freeStoreSnapshot());
+            const merged = D.mergeFreeStore(local, value);
+            if (JSON.stringify(merged) === JSON.stringify(local)) return;
+            applyFreeStore(merged);
+            changed.Fire();
+            if (state.freeLimit.episodes.some((ep) => !ep.usage)) {
+                task.spawn(() => ensureFreeLimitUsage());
+            }
+        } catch (_) {}
+    });
 
     // ---- Daily heatmap + day detail (month tab) ---------------------------------------
     //
@@ -817,6 +984,9 @@ module.exports = plugin.defineWindow((ctx) => {
                 state.heat.byKey = {};
                 state.heat.fetchedAt = 0;
                 state.dayDetail = null;
+                // Re-scan every session for free-limit events after a reconnect.
+                state.freeLimit.fetchedAt = 0;
+                freeRescanAll = true;
                 requestRefresh({ delay: 0.25, force: true });
             }
         });
@@ -855,6 +1025,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 tabStore.Version(),
                 metricStore.Version(),
                 styleStore.Version(),
+                freeStore.Version(),
                 props.width,
                 props.height,
                 view.dark ? "d" : "l",
@@ -877,6 +1048,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 PLUGIN_ID + "-panel",
                 changed.Version(),
                 styleStore.Version(),
+                freeStore.Version(),
                 props.sessionId || "",
                 props.width || 0,
                 props.height || 0,
