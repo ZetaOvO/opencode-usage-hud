@@ -20,6 +20,22 @@ function numDays(days) {
     return typeof days === "number" && isFinite(days) ? days : 0;
 }
 
+function speedRoundsOf(state) {
+    return state && state.speed && Array.isArray(state.speed.rounds) ? state.speed.rounds : [];
+}
+
+function sessionSpeedOf(state, sessionId) {
+    return D.sessionSpeed(speedRoundsOf(state), sessionId);
+}
+
+/** Overall, per-model and per-day speed for the stats range of `stats`. */
+function speedOverviewOf(state, stats, now) {
+    const range = stats && stats.range ? stats.range : {};
+    const from = typeof range.from === "number" && range.from >= 0 ? range.from : 0;
+    const to = typeof range.to === "number" && range.to > 0 ? range.to : now;
+    return D.speedOverview(speedRoundsOf(state), from, to);
+}
+
 function header(view, env, expanded) {
     const state = env.state;
     const online = state.online !== false;
@@ -214,6 +230,7 @@ function buildCompact(view, env, props) {
     const total = D.totalTokens(t);
     const hit = D.cacheHitRate(t);
     const tools = state.sessionTools;
+    const speed = sessionSpeedOf(state, s.id || state.sessionId);
     const title = s.title || I.t("data.untitledSession");
 
     bodyChildren.push(
@@ -267,7 +284,15 @@ function buildCompact(view, env, props) {
                           noWrap: true,
                       })
                     : ui.text(I.t("compact.toolsUnavailable"), { size: 11, color: "text-weaker", noWrap: true, truncate: true }),
-                tools && tools.calls > 0 ? ui.text(I.t("compact.steps", { count: D.num(tools.steps) }), { size: 11, color: "text-weak", tabular: true, noWrap: true }) : null,
+                tools && tools.calls > 0
+                    ? ui.text(I.t("speed.value", { speed: F.fmtSpeed(speed) }), {
+                          size: 11,
+                          color: speed.n > 0 ? "text-weak" : "text-weaker",
+                          tabular: true,
+                          noWrap: true,
+                          help: I.t("speed.help"),
+                      })
+                    : null,
                 tools && tools.failed > 0 ? ui.text(I.t("compact.failed", { n: F.fmtInt(tools.failed) }), { size: 11, color: "status-danger", tabular: true, noWrap: true }) : null,
                 tools && tools.unfinished > 0
                     ? ui.text(I.t("compact.running", { n: F.fmtInt(tools.unfinished) }), { size: 11, color: "status-warning", tabular: true, noWrap: true })
@@ -313,12 +338,13 @@ function sessionTab(view, env) {
     const total = D.totalTokens(t);
     const hit = D.cacheHitRate(t);
     const tools = state.sessionTools;
+    const speed = sessionSpeedOf(state, s.id || state.sessionId);
     const title = s.title || I.t("data.untitledSession");
 
     const metaParts = [F.modelLabel(s.model)];
     if (s.agent) metaParts.push("Agent " + s.agent);
     if (s.time && s.time.created) metaParts.push(I.t("session.meta.created", { time: F.fmtDateTime(s.time.created) }));
-    if (tools) metaParts.push(I.t("count.prompts", { count: D.num(tools.prompts) }) + " · " + I.t("count.steps", { count: D.num(tools.steps) }));
+    if (tools) metaParts.push(I.t("count.prompts", { count: D.num(tools.prompts) }) + " · " + I.t("speed.value", { speed: F.fmtSpeed(speed) }));
 
     const hero = W.sectionCard({ pad: 16, gap: 12 }, [
         ui.row({ w: "full", gap: 10, align: "start" }, [
@@ -406,7 +432,9 @@ function rangeTab(view, env, kind) {
     const now = Date.now();
     const monthStart = state.monthStart || D.startOfMonth(now);
     const from = kind === "month" ? monthStart : daysAgo(now, 29);
-    const series = D.buildDaySeries(stats.activity, from, now);
+    const overview = speedOverviewOf(state, stats, now);
+    const series = D.buildDaySeries(stats.activity, from, now, overview.byDay);
+    const speedOpts = { speed: overview.summary, speedError: state.speed ? state.speed.error : null };
     const labelMode = kind === "month" ? "day" : "date";
 
     const toolData = stats.tools && stats.tools.totals ? { stats: stats.tools.totals, entries: stats.tools.usage } : null;
@@ -429,12 +457,12 @@ function rangeTab(view, env, kind) {
             );
         } else {
             out.push(W.rangeHeroCard(view, stats, kind, { now }));
-            out.push(W.rangeStatCards(view, stats));
+            out.push(W.rangeStatCards(view, stats, speedOpts));
         }
         out.push(heatBlock(view, env, stats));
     } else {
         out.push(W.rangeHeroCard(view, stats, kind, { now }));
-        out.push(W.rangeStatCards(view, stats));
+        out.push(W.rangeStatCards(view, stats, speedOpts));
     }
 
     out.push(
@@ -450,7 +478,11 @@ function rangeTab(view, env, kind) {
             limit: 10,
             emptyText: I.t("tools.period.empty"),
         }),
-        W.modelsCard(view, stats.models, { title: I.t(kind === "month" ? "models.month.title" : "models.all.title"), limit: 8 }),
+        W.modelsCard(view, stats.models, {
+            title: I.t(kind === "month" ? "models.month.title" : "models.all.title"),
+            limit: 8,
+            speeds: overview.byModel,
+        }),
         W.sessionsCard(view, sessionRows, {
             title: I.t(kind === "month" ? "sessions.month.title" : "sessions.title"),
             note: sessionNote,
@@ -550,17 +582,18 @@ function todayTab(view, env) {
     }
     const now = Date.now();
     const from = D.startOfDay(now);
+    const overview = speedOverviewOf(state, stats, now);
     const toolData = stats.tools && stats.tools.totals ? { stats: stats.tools.totals, entries: stats.tools.usage } : null;
     const sessionRows = D.rankSessions(state.recentSessions, from, 8);
     return [
         W.rangeHeroCard(view, stats, "day", { now, today: true, from: from }),
-        W.rangeStatCards(view, stats),
+        W.rangeStatCards(view, stats, { speed: overview.summary, speedError: state.speed ? state.speed.error : null }),
         W.toolUsageCard(view, toolData, {
             title: I.t("tools.today.title"),
             limit: 10,
             emptyText: I.t("tools.today.empty"),
         }),
-        W.modelsCard(view, stats.models, { title: I.t("models.today.title"), limit: 8 }),
+        W.modelsCard(view, stats.models, { title: I.t("models.today.title"), limit: 8, speeds: overview.byModel }),
         W.sessionsCard(view, sessionRows, {
             title: I.t("sessions.today.title"),
             note: state.recentSessions ? I.t("sessions.recentNote") : null,
@@ -600,9 +633,10 @@ function dayTab(view, env, key) {
     const out = [back];
     if (detail && detail.stats) {
         const stats = detail.stats;
+        const overview = speedOverviewOf(state, stats, now);
         const toolData = stats.tools && stats.tools.totals ? { stats: stats.tools.totals, entries: stats.tools.usage } : null;
         out.push(W.rangeHeroCard(view, stats, "day", { now, today: isToday, from: bounds ? bounds.from : now, dense: true }));
-        out.push(W.rangeStatCards(view, stats));
+        out.push(W.rangeStatCards(view, stats, { speed: overview.summary, speedError: state.speed ? state.speed.error : null }));
         out.push(W.tokenCards(view, stats.tokens));
         out.push(
             W.toolUsageCard(view, toolData, {
@@ -611,7 +645,7 @@ function dayTab(view, env, key) {
                 emptyText: I.t("tools.day.empty"),
             })
         );
-        out.push(W.modelsCard(view, stats.models, { title: I.t("models.day.title"), limit: 8 }));
+        out.push(W.modelsCard(view, stats.models, { title: I.t("models.day.title"), limit: 8, speeds: overview.byModel }));
         if (detail.loading) out.push(ui.text(I.t("day.refreshing"), { size: 10.5, color: "text-weaker" }));
     } else if (detail && detail.error) {
         out.push(

@@ -42,6 +42,15 @@ function fmtPercent(rate, digits) {
     return (rate * 100).toFixed(d) + "%";
 }
 
+/** Output speed value without unit: one decimal, or "—" when no qualifying rounds exist. */
+function fmtSpeed(value) {
+    const raw = value && typeof value === "object" ? value.tokPerSec : value;
+    if (raw === null || raw === undefined) return "—";
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return "—";
+    return n.toFixed(1);
+}
+
 function fmtShare(part, total) {
     if (!total) return "0%";
     const pct = (num(part) / num(total)) * 100;
@@ -248,6 +257,7 @@ module.exports = {
     fmtInt,
     fmtTokens,
     fmtPercent,
+    fmtSpeed,
     fmtShare,
     fmtCost,
     fmtClock,

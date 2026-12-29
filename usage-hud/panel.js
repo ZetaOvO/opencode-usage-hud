@@ -13,6 +13,21 @@ function handler(view, fn) {
     return view.Handler(fn);
 }
 
+function speedRoundsOf(state) {
+    return state && state.speed && Array.isArray(state.speed.rounds) ? state.speed.rounds : [];
+}
+
+function sessionSpeedOf(state, sessionId) {
+    return D.sessionSpeed(speedRoundsOf(state), sessionId);
+}
+
+function statsSpeed(state, stats, now) {
+    const range = stats && stats.range ? stats.range : {};
+    const from = typeof range.from === "number" && range.from >= 0 ? range.from : 0;
+    const to = typeof range.to === "number" && range.to > 0 ? range.to : now;
+    return D.speedStats(speedRoundsOf(state), from, to);
+}
+
 function stateCard(view, env, opts) {
     const o = opts || {};
     return ui.col(
@@ -44,7 +59,7 @@ function stateCard(view, env, opts) {
     );
 }
 
-function heroCard(view, s, tools) {
+function heroCard(view, s, tools, speed) {
     const t = D.normalizeTokens(s.tokens);
     const total = D.totalTokens(t);
     const hit = D.cacheHitRate(t);
@@ -52,7 +67,7 @@ function heroCard(view, s, tools) {
     const meta = [F.modelLabel(s.model)];
     if (s.agent) meta.push("Agent " + s.agent);
     if (s.time && s.time.created) meta.push(I.t("session.meta.created", { time: F.fmtDateTime(s.time.created) }));
-    if (tools) meta.push(I.t("count.prompts", { count: D.num(tools.prompts) }) + " · " + I.t("count.steps", { count: D.num(tools.steps) }));
+    if (tools) meta.push(I.t("count.prompts", { count: D.num(tools.prompts) }) + " · " + I.t("speed.value", { speed: F.fmtSpeed(speed) }));
     return W.sectionCard({ pad: 14, gap: 10 }, [
         ui.row({ w: "full", gap: 10, align: "start" }, [
             ui.col({ grow: 1, shrink: true, minW: 0, gap: 4 }, [
@@ -100,7 +115,7 @@ function heroCard(view, s, tools) {
     ]);
 }
 
-function monthCard(view, stats) {
+function monthCard(view, stats, speed) {
     const t = stats.tokens;
     const total = D.totalTokens(t);
     const hit = D.cacheHitRate(t);
@@ -130,7 +145,7 @@ function monthCard(view, stats) {
             [
                 I.t("count.sessions", { count: D.num(stats.sessions) }),
                 I.t("count.prompts", { count: D.num(stats.prompts) }),
-                I.t("count.steps", { count: D.num(stats.steps) }),
+                I.t("speed.value", { speed: F.fmtSpeed(speed) }),
                 I.t("count.toolCalls", { count: D.num(calls) }),
                 I.t("count.activeDays", { count: D.num(stats.activeDays) }),
                 I.t("summary.streak", { n: F.fmtInt(stats.streak) }),
@@ -235,7 +250,7 @@ function renderPanel(view, env, props) {
     } else {
         const s = entry.session;
         const tools = entry.tools;
-        sections.push(heroCard(view, s, tools));
+        sections.push(heroCard(view, s, tools, sessionSpeedOf(state, sid)));
         sections.push(W.tokenCards(view, s.tokens, 3));
         sections.push(
             W.toolUsageCard(
@@ -246,7 +261,7 @@ function renderPanel(view, env, props) {
         );
     }
 
-    if (state.monthStats) sections.push(monthCard(view, state.monthStats));
+    if (state.monthStats) sections.push(monthCard(view, state.monthStats, statsSpeed(state, state.monthStats, Date.now())));
     else if (state.aggErrors && state.aggErrors.month)
         sections.push(
             W.sectionCard({ pad: 14, gap: 6 }, [

@@ -60,6 +60,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const metricStore = Store.Value("hud.metric", "tokens");
     const styleStore = Store.Value("hud.style", S.DEFAULT_STYLE);
     const freeStore = Store.Value("hud.freeLimit", null);
+    const speedStore = Store.Value("hud.speed", null);
     const autoOpenedStore = Store.Memory("hud.autoOpened", false);
 
     function normalizeTab(value) {
@@ -110,6 +111,15 @@ module.exports = plugin.defineWindow((ctx) => {
             fetchedAt: 0,
             error: null,
             usageError: null,
+        },
+        // Output-speed rounds (tok/s), merged with the persisted `hud.speed` store.
+        speed: {
+            store: D.normalizeSpeedStore(null),
+            rounds: [],
+            loading: false,
+            fetchedAt: 0,
+            error: null,
+            scannedCount: 0,
         },
     };
 
@@ -268,8 +278,9 @@ module.exports = plugin.defineWindow((ctx) => {
             }
             markOnline(!!(agg.month || agg.today || agg.all || agg.sessions));
             if (Array.isArray(agg.sessions)) {
-                // The free-limit scan runs in the background; it redraws when events, usage
-                // or the loading state change, without holding up the regular refresh.
+                // Speed and free-limit scans run in the background; they redraw when their
+                // stores change, without holding up the regular refresh.
+                task.spawn(() => refreshSpeed(agg));
                 task.spawn(() => refreshFreeLimit(agg));
             }
         } catch (error) {
@@ -287,8 +298,8 @@ module.exports = plugin.defineWindow((ctx) => {
     // Idle messages with `error.type = "provider.free-limit"` are scanned per session (only
     // sessions whose `time.updated` changed since the last scan) and persisted in the
     // `hud.freeLimit` Store.Value. Episodes and their stats windows are derived from that
-    // store; each episode's usage (tokens, steps, prompts, sessions, tool calls, models) is
-    // fetched once via the stats API and cached by its window key.
+    // store; each episode's usage (tokens, prompts, sessions, tool calls, models, output
+    // speed) is fetched once via the stats API and cached by its window key.
 
     let freeScanRun = null;
     let freeUsageRun = null;
@@ -338,7 +349,8 @@ module.exports = plugin.defineWindow((ctx) => {
                         res = { ok: false, stats: null, error: messageOf(error) };
                     }
                     if (res && res.ok && res.stats) {
-                        const lite = D.compactUsageLite(res.stats);
+                        const sp = D.speedStats(state.speed.rounds, episode.from, episode.to);
+                        const lite = D.compactUsageLite(res.stats, sp.n > 0 ? sp : null);
                         if (lite) {
                             state.freeLimit.usage[episode.usageKey] = lite;
                             fetched += 1;
@@ -426,8 +438,122 @@ module.exports = plugin.defineWindow((ctx) => {
             if (JSON.stringify(merged) === JSON.stringify(local)) return;
             applyFreeStore(merged);
             changed.Fire();
+            if (syncEpisodeSpeeds()) persistFreeStore();
             if (state.freeLimit.episodes.some((ep) => !ep.usage)) {
                 task.spawn(() => ensureFreeLimitUsage());
+            }
+        } catch (_) {}
+    });
+
+    // ---- Output speed (tok/s) ----------------------------------------------------------
+    //
+    // Assistant message timestamps give per-round generation time and output tokens; rounds
+    // are scanned per session only when `time.updated` changes and kept in the `hud.speed`
+    // Store.Value. Free-limit episode usage recomputes its exact-window speed from the same
+    // rounds whenever the speed store changes.
+
+    let speedScanRun = null;
+    let speedRescanAll = false;
+
+    function speedStoreSnapshot() {
+        return state.speed.store;
+    }
+
+    function applySpeedStore(store) {
+        state.speed.store = D.normalizeSpeedStore(store);
+        state.speed.rounds = D.flattenSpeedRounds(state.speed.store);
+    }
+
+    /** Recomputes cached free-limit episode speeds from the current speed rounds. */
+    function syncEpisodeSpeeds() {
+        let dirty = false;
+        for (const ep of state.freeLimit.episodes) {
+            if (!ep.usage) continue;
+            const sp = D.speedStats(state.speed.rounds, ep.from, ep.to);
+            const next = sp.n > 0 ? sp : null;
+            const prev = ep.usage.speed || null;
+            if (JSON.stringify(next) === JSON.stringify(prev)) continue;
+            ep.usage.speed = next;
+            state.freeLimit.usage[ep.usageKey] = ep.usage;
+            dirty = true;
+        }
+        return dirty;
+    }
+
+    function persistSpeedStore() {
+        try {
+            const local = D.normalizeSpeedStore(speedStoreSnapshot());
+            const remote = D.normalizeSpeedStore(speedStore.Get());
+            const merged = D.mergeSpeedStores(remote, local);
+            const current = D.normalizeSpeedStore(state.speed.store);
+            if (JSON.stringify(merged) !== JSON.stringify(current)) applySpeedStore(merged);
+            if (JSON.stringify(merged) !== JSON.stringify(remote)) speedStore.Set(merged);
+        } catch (error) {
+            console.warn("[usage-hud] speed store unavailable: " + messageOf(error));
+        }
+    }
+
+    async function refreshSpeed(agg) {
+        if (!agg || !Array.isArray(agg.sessions) || speedScanRun) return speedScanRun;
+        state.speed.loading = true;
+        speedScanRun = (async () => {
+            let dirty = false;
+            try {
+                const local = D.normalizeSpeedStore(speedStoreSnapshot());
+                const base = D.mergeSpeedStores(local, speedStore.Get());
+                if (JSON.stringify(base) !== JSON.stringify(local)) {
+                    applySpeedStore(base);
+                    dirty = true;
+                }
+                const forceAll = speedRescanAll;
+                speedRescanAll = false;
+                const res = await D.scanSpeedStore(request, agg.sessions, {
+                    cursor: agg.sessionsCursor || null,
+                    store: base,
+                    forceAll,
+                });
+                if (res) {
+                    const candidate = D.mergeSpeedStores(base, res.store || base);
+                    if (JSON.stringify(candidate) !== JSON.stringify(D.normalizeSpeedStore(state.speed.store))) {
+                        applySpeedStore(candidate);
+                        dirty = true;
+                    }
+                    state.speed.error =
+                        res.failed && res.failed.length ? I.t("speed.partialError", { count: res.failed.length }) : null;
+                    state.speed.fetchedAt = Date.now();
+                    state.speed.scannedCount = res.scannedCount || 0;
+                }
+            } catch (error) {
+                state.speed.error = messageOf(error);
+            } finally {
+                state.speed.loading = false;
+                speedScanRun = null;
+            }
+            if (dirty) persistSpeedStore();
+            if (syncEpisodeSpeeds()) persistFreeStore();
+            changed.Fire();
+            // A reconnect arrived while this scan was in flight: scan again right away.
+            if (speedRescanAll) requestRefresh({ delay: 0.2, force: true });
+        })();
+        return speedScanRun;
+    }
+
+    try {
+        applySpeedStore(D.normalizeSpeedStore(speedStore.Get()));
+        if (syncEpisodeSpeeds()) persistFreeStore();
+    } catch (_) {}
+
+    speedStore.Changed.Connect((value) => {
+        try {
+            const local = D.normalizeSpeedStore(speedStoreSnapshot());
+            const merged = D.mergeSpeedStores(local, value);
+            if (JSON.stringify(merged) !== JSON.stringify(local)) {
+                applySpeedStore(merged);
+                changed.Fire();
+            }
+            if (syncEpisodeSpeeds()) {
+                persistFreeStore();
+                changed.Fire();
             }
         } catch (_) {}
     });
@@ -460,7 +586,6 @@ module.exports = plugin.defineWindow((ctx) => {
         if (!entry || !entry.stats) return;
         state.heat.byKey[key] = {
             total: D.totalTokens(entry.stats.tokens),
-            steps: entry.stats.steps,
             sessions: entry.stats.sessions,
         };
     }
@@ -984,9 +1109,11 @@ module.exports = plugin.defineWindow((ctx) => {
                 state.heat.byKey = {};
                 state.heat.fetchedAt = 0;
                 state.dayDetail = null;
-                // Re-scan every session for free-limit events after a reconnect.
+                // Re-scan every session for free-limit events and speed rounds after a reconnect.
                 state.freeLimit.fetchedAt = 0;
                 freeRescanAll = true;
+                state.speed.fetchedAt = 0;
+                speedRescanAll = true;
                 requestRefresh({ delay: 0.25, force: true });
             }
         });
@@ -1026,6 +1153,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 metricStore.Version(),
                 styleStore.Version(),
                 freeStore.Version(),
+                speedStore.Version(),
                 props.width,
                 props.height,
                 view.dark ? "d" : "l",
@@ -1049,6 +1177,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 changed.Version(),
                 styleStore.Version(),
                 freeStore.Version(),
+                speedStore.Version(),
                 props.sessionId || "",
                 props.width || 0,
                 props.height || 0,

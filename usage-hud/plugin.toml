@@ -1,8 +1,8 @@
 id = "usage-hud"
 name = "Usage HUD"
-version = "0.3.0"
+version = "0.4.0"
 contract = "1.20"
-description = "Floating Token, cache, tool-call, cost and quota-reset monitor for OpenCode Desktop (V2 Rune plugin)."
+description = "Floating Token, output speed, cache, tool-call, cost and quota-reset monitor for OpenCode Desktop (V2 Rune plugin)."
 entry = "init.js"
 os = ["windows", "macos", "linux"]
 capabilities = ["windows"]
@@ -21,3 +21,6 @@ name = "hud.style"
 
 [[stores]]
 name = "hud.freeLimit"
+
+[[stores]]
+name = "hud.speed"

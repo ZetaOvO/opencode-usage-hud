@@ -304,22 +304,27 @@ function activityCard(view, opts) {
     if (n === 0) {
         return sectionCard({}, [cardHeader(view, "clock", o.title || I.t("activity.title"), null), ui.text(I.t("activity.empty"), { size: 11.5, color: "text-weaker" })]);
     }
-    const maxSteps = series.reduce((m, d) => Math.max(m, d.steps), 1);
+    const maxSpeed = series.reduce((m, d) => Math.max(m, D.num(d.speed)), 0);
     const labelStep = Math.max(1, Math.ceil((n - 1) / 4));
     const labelIndexes = new Set();
     for (let i = 0; i < n; i += labelStep) labelIndexes.add(i);
     labelIndexes.add(n - 1);
 
     const columns = series.map((d, i) => {
-        const barH = d.steps > 0 ? Math.max(5, Math.round((d.steps / maxSteps) * chartH)) : 3;
+        const val = D.num(d.speed);
+        const barH = val > 0 ? Math.max(5, Math.round((val / (maxSpeed || 1)) * chartH)) : 3;
         const label = labelIndexes.has(i) ? F.fmtActivityDay(d, o.labelMode) : "";
         return ui.col({ key: "act-" + d.key, w: "full", h: "full", justify: "end", align: "stretch", gap: 4 }, kids([
             ui.box({
                 w: "full",
                 h: barH,
                 radius: 3,
-                fill: d.steps > 0 ? p.accent : "surface-3",
-                help: d.key + " · " + I.t("count.steps", { count: d.steps }),
+                fill: val > 0 ? p.accent : "surface-3",
+                help: I.t("activity.tip", {
+                    date: d.key,
+                    speed: F.fmtSpeed(val),
+                    tokens: F.fmtTokens(D.num(d.out)),
+                }),
             }),
             label
                 ? ui.text(label, { size: 9.5, lineHeight: 12, color: "text-weaker", textAlign: "center", noWrap: true })
@@ -327,8 +332,9 @@ function activityCard(view, opts) {
         ]));
     });
 
-    const peak = series.reduce((best, d) => (d.steps > best.steps ? d : best), series[0]);
-    const note = o.note || I.t("activity.peak", { count: peak.steps });
+    const peak = series.reduce((best, d) => (D.num(d.speed) > D.num(best.speed) ? d : best), series[0]);
+    const peakSpeed = D.num(peak.speed);
+    const note = o.note || (peakSpeed > 0 ? I.t("activity.peak", { speed: F.fmtSpeed(peakSpeed) }) : I.t("activity.peakNone"));
 
     return sectionCard({}, [
         cardHeader(view, "clock", o.title || I.t("activity.title"), note),
@@ -350,6 +356,7 @@ function modelsCard(view, models, opts) {
         const m = entry.model;
         const share = Math.max(2, Math.round((entry.total / maxTotal) * 100));
         const hit = D.cacheHitRate(entry.tokens);
+        const speedText = F.fmtSpeed(o.speeds ? D.speedForModel(o.speeds, m) : null);
         return ui.row({ key: "model-" + (m.id || "m") + "-" + (m.variant || "") + "-" + i, w: "full", gap: dense ? 8 : 12, align: "center" }, [
             ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
                 ui.row({ gap: 6, align: "center" }, kids([
@@ -358,7 +365,11 @@ function modelsCard(view, models, opts) {
                     m.variant ? ui.badge({ text: m.variant }) : null,
                 ])),
                 ui.text(
-                    (m.providerID || "unknown") + " · " + I.t("count.steps", { count: entry.steps }) + " · " + I.t("models.hit", { rate: F.fmtPercent(hit) }),
+                    (m.providerID || "unknown") +
+                        " · " +
+                        I.t("speed.value", { speed: speedText }) +
+                        " · " +
+                        I.t("models.hit", { rate: F.fmtPercent(hit) }),
                     { size: 10.5, color: "text-weaker", tabular: true, noWrap: true, truncate: true }
                 ),
             ]),
@@ -475,14 +486,22 @@ function rangeHeroCard(view, stats, kind, opts) {
     ]);
 }
 
-function rangeStatCards(view, stats) {
+function rangeStatCards(view, stats, opts) {
+    const o = opts || {};
     const calls = D.num(stats.tools && stats.tools.totals.calls);
     const succeeded = D.num(stats.tools && stats.tools.totals.succeeded);
     const failed = D.num(stats.tools && stats.tools.totals.failed);
     const unfinished = D.num(stats.tools && stats.tools.totals.unfinished);
     const successRate = calls > 0 ? succeeded / calls : null;
-    const total = D.totalTokens(stats.tokens);
-    const avgPerStep = stats.steps > 0 ? total / stats.steps : 0;
+    const speed = o.speed || null;
+    const hasSpeed = !!(speed && speed.n > 0 && speed.tokPerSec !== null && speed.tokPerSec > 0);
+    const speedHelp =
+        (hasSpeed
+            ? I.t("stat.speed.help", { out: F.fmtInt(speed.out), n: F.fmtInt(speed.n) })
+            : I.t("stat.speed.helpNone")) +
+        " " +
+        I.t("speed.method") +
+        (o.speedError ? " " + o.speedError : "");
     const p = S.current();
     return ui.row({ w: "full", cols: 4, gap: 10, align: "stretch" }, [
         metricCard("sessions", I.t("stat.sessions"), F.fmtInt(stats.sessions), {
@@ -491,10 +510,10 @@ function rangeStatCards(view, stats) {
             help: I.t("stat.sessions.help", { sessions: F.fmtInt(stats.sessions), subagents: F.fmtInt(stats.subagents) }),
         }),
         metricCard("prompts", I.t("stat.prompts"), F.fmtInt(stats.prompts), { color: p.series.output, sub: I.t("stat.prompts.sub") }),
-        metricCard("steps", I.t("stat.steps"), F.fmtInt(stats.steps), {
+        metricCard("speed", I.t("stat.speed"), hasSpeed ? F.fmtSpeed(speed) + " tok/s" : "—", {
             color: p.series.reasoning,
-            sub: I.t("stat.steps.sub", { avg: F.fmtTokens(avgPerStep) }),
-            help: I.t("stat.steps.help", { avg: F.fmtInt(avgPerStep) }),
+            sub: I.t("speed.sub"),
+            help: speedHelp,
         }),
         metricCard("toolCalls", I.t("stat.toolCalls"), F.fmtInt(calls), {
             color: p.series.cacheRead,
@@ -860,16 +879,17 @@ function paidResetHelp(info) {
 }
 
 function episodeDetailText(usage, includeSessions) {
+    const speed = F.fmtSpeed(usage && usage.speed);
     if (includeSessions) {
         return I.t("free.usageDetail", {
-            steps: F.fmtInt(usage.steps),
+            speed,
             prompts: F.fmtInt(usage.prompts),
             sessions: F.fmtInt(usage.sessions),
             tools: F.fmtInt(usage.tools),
         });
     }
     return I.t("free.stats", {
-        steps: F.fmtInt(usage.steps),
+        speed,
         prompts: F.fmtInt(usage.prompts),
         tools: F.fmtInt(usage.tools),
     });
